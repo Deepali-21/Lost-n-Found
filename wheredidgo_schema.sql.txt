@@ -1,0 +1,425 @@
+CREATE EXTENSION IF NOT EXISTS citext;     -- case-insensitive emails
+CREATE EXTENSION IF NOT EXISTS pg_trgm;    -- optional: fuzzy keyword search
+
+-- ---------------------------------------------------------------------
+-- ENUMS
+-- ---------------------------------------------------------------------
+CREATE TYPE user_role           AS ENUM ('student', 'faculty');
+CREATE TYPE item_type           AS ENUM ('lost', 'found');
+
+-- 'open' is the initial state; the UI shows it as "Lost" or "Found"
+-- based on items.type. Per-claimer state lives in claims.result.
+CREATE TYPE item_status         AS ENUM ('open', 'claim_pending', 'verified', 'returned', 'archived');
+
+CREATE TYPE verification_mode   AS ENUM ('auto', 'manual_review');
+CREATE TYPE claim_result        AS ENUM ('pending', 'passed', 'failed', 'locked');
+CREATE TYPE finder_resp_status  AS ENUM ('sent', 'accepted', 'declined');
+CREATE TYPE return_status       AS ENUM ('requested', 'confirmed', 'cancelled');
+CREATE TYPE notification_type   AS ENUM (
+  'finder_response', 'claim_started', 'claim_passed', 'claim_failed',
+  'claim_locked', 'contact_released', 'handover_requested',
+  'handover_confirmed', 'expiry_warning', 'flag_update'
+);
+CREATE TYPE flag_status         AS ENUM ('open', 'under_review', 'actioned', 'dismissed');
+
+-- ---------------------------------------------------------------------
+-- HELPER: updated_at trigger
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION set_updated_at() RETURNS trigger AS $$
+BEGIN
+  NEW.updated_at = now();
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+-- ---------------------------------------------------------------------
+-- USERS
+-- ---------------------------------------------------------------------
+CREATE TABLE users (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  name           text        NOT NULL,
+  campus_email   citext      NOT NULL UNIQUE,
+  role           user_role   NOT NULL,
+  is_admin       boolean     NOT NULL DEFAULT false,   -- GAP: admin review path
+  is_suspended   boolean     NOT NULL DEFAULT false,   -- GAP: abuse handling outcome
+  contact_info   text,                                  -- PRIVATE until verification
+  points         integer     NOT NULL DEFAULT 0 CHECK (points >= 0),
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  updated_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE TRIGGER trg_users_updated BEFORE UPDATE ON users
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- ---------------------------------------------------------------------
+-- LOCATIONS (named campus spots)
+-- ---------------------------------------------------------------------
+CREATE TABLE locations (
+  id                 serial PRIMARY KEY,
+  name               text             NOT NULL UNIQUE,
+  latitude           double precision NOT NULL CHECK (latitude  BETWEEN -90  AND 90),
+  longitude          double precision NOT NULL CHECK (longitude BETWEEN -180 AND 180),
+  is_safe_default    boolean          NOT NULL DEFAULT false  -- e.g. "Security Office"
+);
+
+-- ---------------------------------------------------------------------
+-- ITEMS (public data only; nothing sensitive lives here)
+-- ---------------------------------------------------------------------
+CREATE TABLE items (
+  id                    uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  type                  item_type   NOT NULL,
+  category              text        NOT NULL,
+  public_description    text        NOT NULL,
+  -- GAP: public "where lost / where found" kept separate from the private held location
+  public_location_id    integer     REFERENCES locations(id),
+  public_place_text     text,
+  event_time            timestamptz NOT NULL,           -- when lost / found
+  status                item_status NOT NULL DEFAULT 'open',
+  reporter_id           uuid        NOT NULL REFERENCES users(id),
+  -- Verified claimer (set when a claim passes)
+  verified_claimer_id   uuid        REFERENCES users(id),
+  -- Verification settings (found items only)
+  verification_mode     verification_mode NOT NULL DEFAULT 'auto',
+  pass_threshold        smallint    CHECK (pass_threshold >= 1),   -- e.g. 2 (of 3)
+  max_attempts          smallint    NOT NULL DEFAULT 3 CHECK (max_attempts BETWEEN 1 AND 5),
+  -- Lifecycle
+  expires_at            timestamptz NOT NULL DEFAULT (now() + interval '90 days'),
+  expiry_reminded_at    timestamptz,
+  archived_at           timestamptz,
+  created_at            timestamptz NOT NULL DEFAULT now(),
+  updated_at            timestamptz NOT NULL DEFAULT now(),
+
+  CONSTRAINT public_place_present
+    CHECK (public_location_id IS NOT NULL OR public_place_text IS NOT NULL),
+  CONSTRAINT threshold_only_for_found
+    CHECK (type = 'found' OR (pass_threshold IS NULL AND verification_mode = 'auto')),
+  CONSTRAINT verified_requires_claimer
+    CHECK (status NOT IN ('verified', 'returned') OR verified_claimer_id IS NOT NULL)
+);
+
+-- Full-text keyword search over public fields only
+ALTER TABLE items ADD COLUMN search_vector tsvector
+  GENERATED ALWAYS AS (
+    to_tsvector('english',
+      coalesce(category, '') || ' ' ||
+      coalesce(public_description, '') || ' ' ||
+      coalesce(public_place_text, ''))
+  ) STORED;
+
+CREATE INDEX idx_items_search      ON items USING gin (search_vector);
+CREATE INDEX idx_items_browse      ON items (type, status, category, created_at DESC);
+CREATE INDEX idx_items_event_time  ON items (event_time DESC);
+CREATE INDEX idx_items_location    ON items (public_location_id);
+CREATE INDEX idx_items_reporter    ON items (reporter_id);
+CREATE INDEX idx_items_expiry      ON items (expires_at) WHERE status IN ('open', 'claim_pending');
+
+CREATE TRIGGER trg_items_updated BEFORE UPDATE ON items
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- Enforce the status lifecycle
+CREATE OR REPLACE FUNCTION enforce_item_status_flow() RETURNS trigger AS $$
+BEGIN
+  IF NEW.status = OLD.status THEN RETURN NEW; END IF;
+  IF NOT (
+       (OLD.status = 'open'          AND NEW.status IN ('claim_pending', 'archived'))
+    OR (OLD.status = 'claim_pending' AND NEW.status IN ('open', 'verified', 'archived'))
+    OR (OLD.status = 'verified'      AND NEW.status IN ('open', 'returned', 'archived'))
+  ) THEN
+    RAISE EXCEPTION 'Illegal item status change: % -> %', OLD.status, NEW.status;
+  END IF;
+  IF NEW.status = 'archived' AND NEW.archived_at IS NULL THEN
+    NEW.archived_at = now();
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_items_status_flow BEFORE UPDATE OF status ON items
+  FOR EACH ROW EXECUTE FUNCTION enforce_item_status_flow();
+
+-- ---------------------------------------------------------------------
+-- ITEM PRIVATE DETAILS (where a found item is held now)
+-- GAP: split from items so a Browse query can never leak it.
+-- Only expose via an endpoint that checks claims.result = 'passed'.
+-- ---------------------------------------------------------------------
+CREATE TABLE item_private_details (
+  item_id          uuid PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  held_location_id integer          REFERENCES locations(id),
+  held_latitude    double precision CHECK (held_latitude  BETWEEN -90  AND 90),
+  held_longitude   double precision CHECK (held_longitude BETWEEN -180 AND 180),
+  held_note        text,                                -- e.g. "With the front desk, ask for Priya"
+  updated_at       timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT held_location_present CHECK (
+    held_location_id IS NOT NULL
+    OR (held_latitude IS NOT NULL AND held_longitude IS NOT NULL)
+  )
+);
+CREATE TRIGGER trg_private_updated BEFORE UPDATE ON item_private_details
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- History of location changes (finder may update at any time)
+CREATE TABLE item_location_updates (
+  id               bigserial PRIMARY KEY,
+  item_id          uuid        NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  updated_by       uuid        NOT NULL REFERENCES users(id),
+  held_location_id integer     REFERENCES locations(id),
+  held_latitude    double precision,
+  held_longitude   double precision,
+  held_note        text,
+  created_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_loc_updates_item ON item_location_updates (item_id, created_at DESC);
+
+-- ---------------------------------------------------------------------
+-- VERIFICATION QUESTIONS (found items only; answers never sent to client)
+-- ---------------------------------------------------------------------
+CREATE TABLE verification_questions (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  item_id       uuid     NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  position      smallint NOT NULL CHECK (position BETWEEN 1 AND 5),
+  question      text     NOT NULL,
+  -- Salted hash of the NORMALIZED answer (lowercase, trimmed, punctuation stripped).
+  -- NULL when the item uses manual_review mode (finder judges raw answers instead).
+  answer_hash   text,
+  answer_salt   text,
+  UNIQUE (item_id, position)
+);
+
+CREATE OR REPLACE FUNCTION questions_only_for_found() RETURNS trigger AS $$
+BEGIN
+  IF (SELECT type FROM items WHERE id = NEW.item_id) <> 'found' THEN
+    RAISE EXCEPTION 'Verification questions are only allowed on found items';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_questions_found_only BEFORE INSERT OR UPDATE ON verification_questions
+  FOR EACH ROW EXECUTE FUNCTION questions_only_for_found();
+
+-- ---------------------------------------------------------------------
+-- CLAIMS (one row per claimer per item)
+-- GAP: per-user lockout handled by result = 'locked' + locked_at/locked_until.
+-- ---------------------------------------------------------------------
+CREATE TABLE claims (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  item_id        uuid        NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  claimer_id     uuid        NOT NULL REFERENCES users(id),
+  attempts       smallint    NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  result         claim_result NOT NULL DEFAULT 'pending',
+  locked_at      timestamptz,
+  locked_until   timestamptz,                           -- NULL = locked permanently for this item
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  updated_at     timestamptz NOT NULL DEFAULT now(),   -- "timestamp" in the spec
+  UNIQUE (item_id, claimer_id)
+);
+CREATE INDEX idx_claims_item    ON claims (item_id, result);
+CREATE INDEX idx_claims_claimer ON claims (claimer_id);
+CREATE TRIGGER trg_claims_updated BEFORE UPDATE ON claims
+  FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- Block claimers from claiming their own report
+CREATE OR REPLACE FUNCTION no_self_claim() RETURNS trigger AS $$
+BEGIN
+  IF NEW.claimer_id = (SELECT reporter_id FROM items WHERE id = NEW.item_id) THEN
+    RAISE EXCEPTION 'You cannot claim your own report';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER trg_claims_no_self BEFORE INSERT ON claims
+  FOR EACH ROW EXECUTE FUNCTION no_self_claim();
+
+-- One row per attempt (audit trail for tuning thresholds and spotting abuse)
+CREATE TABLE claim_attempts (
+  id              bigserial PRIMARY KEY,
+  claim_id        uuid        NOT NULL REFERENCES claims(id) ON DELETE CASCADE,
+  attempt_no      smallint    NOT NULL,
+  correct_count   smallint    NOT NULL DEFAULT 0,
+  total_questions smallint    NOT NULL,
+  passed          boolean     NOT NULL DEFAULT false,
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (claim_id, attempt_no)
+);
+
+-- Submitted raw answers: needed ONLY for manual_review mode so the finder can
+-- accept/reject each one. Delete (or never store) these in 'auto' mode.
+CREATE TABLE claim_answers (
+  id               bigserial PRIMARY KEY,
+  claim_attempt_id bigint   NOT NULL REFERENCES claim_attempts(id) ON DELETE CASCADE,
+  question_id      uuid     NOT NULL REFERENCES verification_questions(id) ON DELETE CASCADE,
+  answer_text      text     NOT NULL,
+  finder_accepted  boolean,                              -- NULL until the finder reviews it
+  reviewed_at      timestamptz,
+  UNIQUE (claim_attempt_id, question_id)
+);
+
+-- ---------------------------------------------------------------------
+-- FINDER RESPONSES ("I found your item" on lost reports)
+-- ---------------------------------------------------------------------
+CREATE TABLE finder_responses (
+  id                   uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  item_id              uuid        NOT NULL REFERENCES items(id) ON DELETE CASCADE,  -- a lost item
+  finder_id            uuid        NOT NULL REFERENCES users(id),
+  message              text,
+  status               finder_resp_status NOT NULL DEFAULT 'sent',
+  contact_released_at  timestamptz,
+  created_at           timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (item_id, finder_id)
+);
+CREATE INDEX idx_finder_resp_item ON finder_responses (item_id);
+
+CREATE OR REPLACE FUNCTION responses_only_for_lost() RETURNS trigger AS $$
+BEGIN
+  IF (SELECT type FROM items WHERE id = NEW.item_id) <> 'lost' THEN
+    RAISE EXCEPTION 'Finder responses are only allowed on lost reports';
+  END IF;
+  IF NEW.finder_id = (SELECT reporter_id FROM items WHERE id = NEW.item_id) THEN
+    RAISE EXCEPTION 'You cannot respond to your own report';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER trg_responses_lost_only BEFORE INSERT ON finder_responses
+  FOR EACH ROW EXECUTE FUNCTION responses_only_for_lost();
+
+-- ---------------------------------------------------------------------
+-- RETURNS (drives the leaderboard; owner-confirmed only)
+-- GAP: 'requested' state added for the handover confirmation request.
+-- ---------------------------------------------------------------------
+CREATE TABLE returns (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  item_id       uuid          NOT NULL UNIQUE REFERENCES items(id),   -- one return per item
+  finder_id     uuid          NOT NULL REFERENCES users(id),
+  owner_id      uuid          NOT NULL REFERENCES users(id),
+  status        return_status NOT NULL DEFAULT 'requested',
+  requested_at  timestamptz   NOT NULL DEFAULT now(),
+  confirmed_at  timestamptz,
+  CONSTRAINT finder_not_owner CHECK (finder_id <> owner_id),
+  CONSTRAINT confirmed_has_time CHECK ((status = 'confirmed') = (confirmed_at IS NOT NULL))
+);
+CREATE INDEX idx_returns_leaderboard ON returns (finder_id, confirmed_at) WHERE status = 'confirmed';
+
+-- On owner confirmation: mark the item returned and award exactly one point
+CREATE OR REPLACE FUNCTION on_return_confirmed() RETURNS trigger AS $$
+BEGIN
+  IF NEW.status = 'confirmed' AND OLD.status IS DISTINCT FROM 'confirmed' THEN
+    UPDATE items SET status = 'returned' WHERE id = NEW.item_id;
+    UPDATE users SET points = points + 1 WHERE id = NEW.finder_id;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+CREATE TRIGGER trg_return_confirmed AFTER UPDATE OF status ON returns
+  FOR EACH ROW EXECUTE FUNCTION on_return_confirmed();
+
+-- Leaderboard: p_since = now() - interval '7 days' (week), '30 days' (month), NULL (all-time)
+CREATE OR REPLACE FUNCTION leaderboard(p_since timestamptz DEFAULT NULL, p_limit int DEFAULT 50)
+RETURNS TABLE (user_id uuid, name text, returns_count bigint, rank bigint) AS $$
+  SELECT u.id, u.name, count(*) AS returns_count,
+         rank() OVER (ORDER BY count(*) DESC) AS rank
+  FROM returns r
+  JOIN users u ON u.id = r.finder_id
+  WHERE r.status = 'confirmed'
+    AND (p_since IS NULL OR r.confirmed_at >= p_since)
+  GROUP BY u.id, u.name
+  ORDER BY returns_count DESC, u.name
+  LIMIT p_limit;
+$$ LANGUAGE sql STABLE;
+
+-- ---------------------------------------------------------------------
+-- NOTIFICATIONS
+-- ---------------------------------------------------------------------
+CREATE TABLE notifications (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     uuid              NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  item_id     uuid              REFERENCES items(id) ON DELETE CASCADE,
+  type        notification_type NOT NULL,
+  message     text              NOT NULL,
+  read        boolean           NOT NULL DEFAULT false,
+  emailed_at  timestamptz,                                  -- email/push delivery tracking
+  created_at  timestamptz       NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_notifications_user ON notifications (user_id, read, created_at DESC);
+
+-- ---------------------------------------------------------------------
+-- FLAGS (GAP: report/flag + admin review path)
+-- ---------------------------------------------------------------------
+CREATE TABLE flags (
+  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  reporter_id      uuid        NOT NULL REFERENCES users(id),
+  item_id          uuid        REFERENCES items(id) ON DELETE SET NULL,
+  reported_user_id uuid        REFERENCES users(id),
+  reason           text        NOT NULL,                    -- e.g. 'fake_report', 'spam', 'harassment'
+  details          text,
+  status           flag_status NOT NULL DEFAULT 'open',
+  reviewed_by      uuid        REFERENCES users(id),
+  reviewed_at      timestamptz,
+  resolution_note  text,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT flag_has_target CHECK (item_id IS NOT NULL OR reported_user_id IS NOT NULL)
+);
+CREATE INDEX idx_flags_status ON flags (status, created_at);
+
+-- ---------------------------------------------------------------------
+-- AUDIT LOG (GAP: all actions logged against campus identities)
+-- Append-only: revoke UPDATE/DELETE from the app role.
+-- ---------------------------------------------------------------------
+CREATE TABLE audit_log (
+  id           bigserial PRIMARY KEY,
+  actor_id     uuid        REFERENCES users(id),
+  action       text        NOT NULL,           -- 'report_created', 'claim_attempt', 'contact_released', ...
+  entity_type  text        NOT NULL,           -- 'item', 'claim', 'return', 'user', ...
+  entity_id    text,
+  metadata     jsonb       NOT NULL DEFAULT '{}',
+  ip_address   inet,
+  created_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_audit_actor  ON audit_log (actor_id, created_at DESC);
+CREATE INDEX idx_audit_entity ON audit_log (entity_type, entity_id);
+
+-- ---------------------------------------------------------------------
+-- EXPIRY / ARCHIVING (run daily via pg_cron or a Node cron job)
+-- ---------------------------------------------------------------------
+-- 1) Reminder 7 days before expiry
+CREATE OR REPLACE FUNCTION send_expiry_reminders() RETURNS integer AS $$
+DECLARE n integer;
+BEGIN
+  WITH due AS (
+    UPDATE items SET expiry_reminded_at = now()
+    WHERE status IN ('open', 'claim_pending')
+      AND expiry_reminded_at IS NULL
+      AND expires_at <= now() + interval '7 days'
+    RETURNING id, reporter_id
+  )
+  INSERT INTO notifications (user_id, item_id, type, message)
+  SELECT reporter_id, id, 'expiry_warning',
+         'Your report will be archived in about 7 days. Renew it if it is still relevant.'
+  FROM due;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END;
+$$ LANGUAGE plpgsql;
+
+-- 2) Archive expired reports (they stay visible in browse history)
+CREATE OR REPLACE FUNCTION archive_expired_items() RETURNS integer AS $$
+DECLARE n integer;
+BEGIN
+  UPDATE items SET status = 'archived'
+  WHERE status IN ('open', 'claim_pending') AND expires_at <= now();
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RETURN n;
+END;
+$$ LANGUAGE plpgsql;
+
+-- Example schedule (requires pg_cron):
+-- SELECT cron.schedule('expiry-reminders', '0 3 * * *', 'SELECT send_expiry_reminders()');
+-- SELECT cron.schedule('archive-expired',  '15 3 * * *', 'SELECT archive_expired_items()');
+
+-- ---------------------------------------------------------------------
+-- SEED: named campus spots (replace coordinates with your campus)
+-- ---------------------------------------------------------------------
+INSERT INTO locations (name, latitude, longitude, is_safe_default) VALUES
+  ('Security Office',   12.9716, 77.5946, true),
+  ('Main Library Desk', 12.9720, 77.5950, false),
+  ('Admin Block Office',12.9710, 77.5940, false)
+ON CONFLICT (name) DO NOTHING;
