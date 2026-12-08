@@ -280,10 +280,43 @@ function App() {
   }
   function ReportPage(){
     const requestedType=new URLSearchParams(window.location.search).get('type');
-    const [step,setStep]=useState(0),[kind,setKind]=useState(requestedType==='Found'?'Found':'Lost'),[title,setTitle]=useState(''),[description,setDescription]=useState(''),[categoryValue,setCategoryValue]=useState('Accessories'),[place,setPlace]=useState('Library desk'),[whereNow,setWhereNow]=useState('Security office'),[date,setDate]=useState(new Date().toISOString().slice(0,10)),[time,setTime]=useState(new Date().toTimeString().slice(0,5)),[questions,setQuestions]=useState(['','','']),[answers,setAnswers]=useState(['','','']),[done,setDone]=useState(false),[newReport,setNewReport]=useState<Item|null>(null);
+    const [step,setStep]=useState(0),[kind,setKind]=useState(requestedType==='Found'?'Found':'Lost'),[title,setTitle]=useState(''),[description,setDescription]=useState(''),[categoryValue,setCategoryValue]=useState('Accessories'),[place,setPlace]=useState('Main Library desk'),[whereNow,setWhereNow]=useState('Security Office'),[date,setDate]=useState(new Date().toISOString().slice(0,10)),[time,setTime]=useState(new Date().toTimeString().slice(0,5)),[questions,setQuestions]=useState(['','','']),[answers,setAnswers]=useState(['','','']),[done,setDone]=useState(false),[newReport,setNewReport]=useState<Item|null>(null), [submitError, setSubmitError] = useState(''), [warnings, setWarnings] = useState<{ position: number; reason: string }[]>([]);
     const reviewStep=kind==='Found'?2:1;
     const repeated=questions.map(q=>q&&description&&q.toLowerCase().split(/\W+/).filter(w=>w.length>3).some(w=>description.toLowerCase().includes(w)));
-    async function submit(){const created=await api.createItem({type:kind,category:categoryValue,title:title.trim(),description:description.trim(),place,location:kind==='Found'?whereNow:place,date,time,questions:kind==='Found'?questions:[],answers:kind==='Found'?answers:[],contact:user?.contact||user?.email});setNewReport(created);refresh();setDone(true);notify('Your report is on the campus board.');}
+    async function submit(ignoreWarnings = false) {
+  setSubmitError('');
+  setWarnings([]);
+  try {
+    const created = await api.createItem({
+      type: kind,
+      category: categoryValue,
+      title: title.trim(),
+      description: description.trim(),
+      place,
+      location: kind === 'Found' ? whereNow : place,
+      date,
+      time,
+      questions: kind === 'Found' ? questions : [],
+      answers: kind === 'Found' ? answers : [],
+      contact: user?.contact || user?.email,
+      ignoreWarnings,
+    });
+    setNewReport(created);
+    refresh();
+    setDone(true);
+    notify('Your report is on the campus board.');
+  } catch (err: any) {
+    if (err?.status === 422 && err?.body?.overlapWarnings) {
+      setWarnings(err.body.overlapWarnings);
+      setSubmitError(err.message);
+    } else if (err?.body?.details?.length) {
+      setSubmitError(err.body.details.join(' '));
+    } else {
+      setSubmitError(err instanceof Error ? err.message : 'Could not post report.');
+    }
+  }
+}
+
     if(done)return <section className="panel report-success" style={{maxWidth:700,margin:'40px auto',textAlign:'center'}}><h1 className="page-title">Your tag is on the board</h1><p>Keep an eye on your alerts. Private details stay tucked away until someone proves it is theirs.</p>{newReport&&<div className="tag-arrival"><TagCard item={newReport}/></div>}<button className="btn yellow" onClick={()=>setPath('/')}>Browse reports</button></section>;
     return <>
       <div className="page-head"><div><h1 className="page-title">Add a report</h1><p>Keep public details broad. Your private answers are the proof only the owner can provide.</p></div></div>
@@ -305,13 +338,28 @@ function App() {
           <p className="help">Good prompts: a mark on the underside, a hidden pocket contents, a phrase on a label.</p>
           <div className="hero-actions"><button className="btn outline" onClick={()=>setStep(0)}>Back</button><button className="btn yellow" disabled={questions.some(q=>!q.trim())||answers.some(a=>!a.trim())} onClick={()=>setStep(2)}>Review private details</button></div>
         </>}
-        {step===reviewStep&&<>
+                {step===reviewStep&&<>
           <h2 style={{fontFamily:'var(--font-display)'}}>Check your tag before posting</h2><p>Exactly what will be visible, and what stays with you.</p>
           <div className="split"><section className="panel"><div className="type-label">Public</div><h3>{title||'Your item'}</h3><p>{description}</p><p>{categoryValue} · {place} · {date} at {time}</p></section><section className="panel"><div style={{display:'flex',gap:8,alignItems:'center'}}><LockKeyhole size={16}/><strong>Private</strong></div>{kind==='Found'?<><p><strong>Exact handoff location:</strong> {whereNow}</p><p>Finder contact: only revealed after successful verification.</p>{questions.map((q,i)=><p key={q}><strong>{q}</strong><br/><span className="help">Private answer: {answers[i]}</span></p>)}</>:<p>Contact information and exact location will not appear in public.</p>}</section></div>
-          <div className="hero-actions" style={{marginTop:20}}><button className="btn outline" onClick={()=>setStep(kind==='Found'?1:0)}>Edit details</button><button className="btn yellow" onClick={submit}>Post this report</button></div>
+          {submitError && (
+            <div role="alert" className="notice" style={{ marginTop: 16, borderColor: 'var(--coral)' }}>
+              <strong>{submitError}</strong>
+              {warnings.map((w) => (
+                <div key={w.position}>Question {w.position}: {w.reason}</div>
+              ))}
+            </div>
+          )}
+          <div className="hero-actions" style={{marginTop:20}}>
+            <button className="btn outline" onClick={()=>setStep(kind==='Found'?1:0)}>Edit details</button>
+            <button className="btn yellow" onClick={()=>submit(false)}>Post this report</button>
+            {warnings.length > 0 && (
+              <button className="btn outline" onClick={()=>submit(true)}>Post anyway</button>
+            )}
+          </div>
         </>}
       </section>
     </>;
+
   }
   function ClaimPage({id}:{id:string}){
     const item=items.find(i=>i.id===id);

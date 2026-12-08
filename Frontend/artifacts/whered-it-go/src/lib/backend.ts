@@ -24,7 +24,6 @@ export interface CampusLocation {
   isSafeDefault: boolean;
 }
 
-// Only present on a found item, and only for the person who reported it
 export interface ItemPrivate {
   heldLocationId: number | null;
   heldLocationName: string | null;
@@ -69,21 +68,20 @@ export interface ReportInput {
   publicDescription: string;
   publicLocationId?: number | null;
   publicPlaceText?: string;
-  eventTime: string; // ISO date-time, e.g. new Date().toISOString()
-  // Found items only:
-  questions?: { question: string; answer: string }[]; // 2 to 5
+  eventTime: string;
+  questions?: { question: string; answer: string }[];
   passThreshold?: number;
   heldLocationId?: number | null;
   heldLatitude?: number;
   heldLongitude?: number;
   heldNote?: string;
-  ignoreWarnings?: boolean; // resend with true to keep flagged questions
+  ignoreWarnings?: boolean;
 }
 
 export interface ApiErrorBody {
   error?: string;
-  details?: string[]; // 400: list of problems to show
-  overlapWarnings?: { position: number; reason: string }[]; // 422: weak questions
+  details?: string[];
+  overlapWarnings?: { position: number; reason: string }[];
   hint?: string;
 }
 
@@ -123,8 +121,6 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 export const auth = {
   requestCode: (email: string) => request<{ message: string }>('POST', '/auth/request-otp', { email }),
-  // First-time users get { needsProfile: true }: ask for name and role, then call
-  // verifyCode again with the same code plus name and role.
   verifyCode: (email: string, code: string, name?: string, role?: UserRole) =>
     request<{ user?: User; needsProfile?: boolean }>('POST', '/auth/verify-otp', {
       email,
@@ -133,7 +129,7 @@ export const auth = {
       role,
     }),
   logout: () => request<{ message: string }>('POST', '/auth/logout'),
-  me: () => request<{ user: User }>('GET', '/me'), // throws ApiError with status 401 when signed out
+  me: () => request<{ user: User }>('GET', '/me'),
 };
 
 export const locations = {
@@ -157,4 +153,55 @@ export const items = {
   mine: () => request<{ items: Item[] }>('GET', '/items/mine'),
   get: (id: string) => request<{ item: Item }>('GET', `/items/${id}`),
   archive: (id: string) => request<{ status: ItemStatus }>('POST', `/items/${id}/archive`),
+};
+
+export const claims = {
+  get: (itemId: string) =>
+    request<{
+      claim: { result: 'none' | 'pending' | 'passed' | 'failed' | 'locked'; attemptsUsed: number; attemptsLeft: number; maxAttempts: number };
+      itemStatus: ItemStatus;
+      canAttempt: boolean;
+      questions: { position: number; question: string }[];
+    }>('GET', `/items/${itemId}/claim`),
+  attempt: (itemId: string, answers: { position: number; answer: string }[]) =>
+    request<{ result: 'passed' | 'failed' | 'locked'; attemptsLeft?: number; message: string }>(
+      'POST',
+      `/items/${itemId}/claim`,
+      { answers }
+    ),
+  reveal: (itemId: string) =>
+    request<{
+      role: 'finder' | 'claimer';
+      status?: ItemStatus;
+      verifiedClaimer?: { name: string } | null;
+      finder?: { name: string; contactInfo: string | null; contactMissing: boolean };
+      heldLocation?: { locationId: number | null; name: string | null; latitude: number | null; longitude: number | null; note: string | null };
+    }>('GET', `/items/${itemId}/reveal`),
+  returnStatus: (itemId: string) =>
+    request<{ return: { status: 'requested' | 'confirmed' | 'cancelled'; requestedAt: string; confirmedAt: string | null; yourRole: 'finder' | 'owner' } | null }>(
+      'GET',
+      `/items/${itemId}/return`
+    ),
+  requestReturn: (itemId: string) =>
+    request<{ return: { status: string; requestedAt: string } }>('POST', `/items/${itemId}/return/request`),
+  confirmReturn: (itemId: string) =>
+    request<{ status: string; message: string }>('POST', `/items/${itemId}/return/confirm`),
+  cancelReturn: (itemId: string) =>
+    request<{ status: string }>('POST', `/items/${itemId}/return/cancel`),
+};
+
+export const me = {
+  updateContact: (contactInfo: string) => request<{ user: User }>('PATCH', '/me/contact', { contactInfo }),
+  claims: () =>
+    request<{
+      claims: {
+        itemId: string;
+        result: string;
+        attemptsLeft: number;
+        itemStatus: ItemStatus;
+        category: string;
+        description: string;
+        updatedAt: string;
+      }[];
+    }>('GET', '/me/claims'),
 };

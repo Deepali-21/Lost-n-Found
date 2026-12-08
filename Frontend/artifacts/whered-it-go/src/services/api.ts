@@ -1,37 +1,134 @@
-import { seedAlerts, seedItems, spots, users } from './mockData';
-import { auth, ApiError } from '../lib/backend';
-import type { User } from '../lib/backend';
+import { seedAlerts, users } from './mockData';
+import { auth, items, locations, claims, me, ApiError } from '../lib/backend';
+import type { User, Item as BackendItem, CampusLocation } from '../lib/backend';
 
-const KEY='where-dit-go-prototype-v1';
-type Store={items:any[]; users:any[]; userId:string|null; alerts:any[]; claims:Record<string,any>; returns:string[]; foundBy:Record<string,string[]>; flags:any[]; theme:string};
-const initial:Store={items:seedItems,users:users.map(u=>({...u})),userId:null,alerts:seedAlerts,claims:{},returns:['it-109','it-113'],foundBy:{},flags:[],theme:'light'};
-const claimKey=(userId:string,itemId:string)=>`${userId}:${itemId}`;
-function getStore():Store {
-  try { const saved=localStorage.getItem(KEY); return saved?{...initial,...JSON.parse(saved)}:initial; } catch { return initial; }
+const KEY = 'where-dit-go-prototype-v1';
+type Store = {
+  users: any[];
+  userId: string | null;
+  alerts: any[];
+  foundBy: Record<string, string[]>;
+  flags: any[];
+  theme: string;
+};
+const initial: Store = {
+  users: users.map((u) => ({ ...u })),
+  userId: null,
+  alerts: seedAlerts,
+  foundBy: {},
+  flags: [],
+  theme: 'light',
+};
+
+function getStore(): Store {
+  try {
+    const saved = localStorage.getItem(KEY);
+    return saved ? { ...initial, ...JSON.parse(saved) } : initial;
+  } catch {
+    return initial;
+  }
 }
-function save(s:Store){localStorage.setItem(KEY,JSON.stringify(s));}
+function save(s: Store) {
+  localStorage.setItem(KEY, JSON.stringify(s));
+}
 
-// ---- Real backend (login) ------------------------------------------------
-// Backend users look like { id, name, campus_email, role: 'student'|'faculty', ... }.
-// The screens expect the older mock shape, so convert it here.
+// Cache real campus locations from GET /api/locations
+let cachedLocations: CampusLocation[] = [];
+async function ensureLocations(): Promise<CampusLocation[]> {
+  if (cachedLocations.length) return cachedLocations;
+  try {
+    const res = await locations.list();
+    cachedLocations = res.locations;
+  } catch {
+    // fallback if signed out
+  }
+  return cachedLocations;
+}
+
+// Map UI category labels <-> backend enum ('bottle' | 'id_card' | ...)
+const UI_TO_BACKEND_CAT: Record<string, string> = {
+  Accessories: 'other',
+  Bags: 'bag',
+  Books: 'books',
+  Clothing: 'clothing',
+  Electronics: 'electronics',
+  'ID & cards': 'id_card',
+  Jewelry: 'other',
+  Keys: 'keys',
+  Other: 'other',
+  Bottle: 'bottle',
+  Wallet: 'wallet',
+  Stationery: 'stationery',
+};
+
+const BACKEND_TO_UI_CAT: Record<string, string> = {
+  bottle: 'Bottle',
+  id_card: 'ID & cards',
+  electronics: 'Electronics',
+  bag: 'Bags',
+  keys: 'Keys',
+  wallet: 'Wallet',
+  clothing: 'Clothing',
+  books: 'Books',
+  stationery: 'Stationery',
+  other: 'Other',
+};
+
+function toUiStatus(type: 'lost' | 'found', status: BackendItem['status']): string {
+  if (status === 'open') return type === 'lost' ? 'Lost' : 'Found';
+  if (status === 'claim_pending') return 'Claim pending';
+  if (status === 'verified') return 'Verified';
+  if (status === 'returned') return 'Returned';
+  return 'Archived';
+}
+
+function toUiItem(b: BackendItem, currentUserId: string | null) {
+  const dt = new Date(b.eventTime);
+  const dateStr = Number.isNaN(dt.getTime()) ? '' : dt.toISOString().slice(0, 10);
+  const timeStr = Number.isNaN(dt.getTime()) ? '' : dt.toTimeString().slice(0, 5);
+  const [firstPart, ...rest] = b.description.split(': ');
+  const hasSplitTitle = rest.length > 0 && firstPart.length <= 60;
+
+  return {
+    id: b.id,
+    type: b.type === 'lost' ? 'Lost' : 'Found',
+    category: BACKEND_TO_UI_CAT[b.category] || 'Other',
+    title: hasSplitTitle ? firstPart : `${BACKEND_TO_UI_CAT[b.category] || 'Item'} report`,
+    description: hasSplitTitle ? rest.join(': ') : b.description,
+    place: b.locationName || b.placeText || 'Campus',
+    location: b.private?.heldLocationName || b.locationName || b.placeText || 'Security Office',
+    date: dateStr,
+    time: timeStr,
+    status: toUiStatus(b.type, b.status),
+    rawStatus: b.status,
+    reporterId: b.isMine && currentUserId ? currentUserId : 'other-user',
+    isMine: b.isMine,
+    questions: b.private?.questions?.map((q) => q.question) || [],
+  };
+}
+
 function toUiUser(u: User) {
-  const initials = u.name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  const initials = u.name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0])
+    .join('')
+    .toUpperCase();
   return {
     id: u.id,
     email: u.campus_email,
     name: u.name,
-    role: u.role.charAt(0).toUpperCase() + u.role.slice(1), // 'Student' | 'Faculty'
+    role: u.role.charAt(0).toUpperCase() + u.role.slice(1),
     department: 'Campus community',
     avatar: initials || '?',
     points: u.points,
-    returns: 0,
+    returns: u.points,
     contact: u.contact_info ?? '',
     isAdmin: u.is_admin,
   };
 }
 
-// The claim, notification and map methods below are still mock and read the signed-in user
-// from the local store. Keep that store in step with the real session until they are connected.
 function syncMockSession(user: ReturnType<typeof toUiUser> | null) {
   const s = getStore();
   if (!user) {
@@ -43,35 +140,239 @@ function syncMockSession(user: ReturnType<typeof toUiUser> | null) {
   save(s);
 }
 
-export const api={
-  async getItems(){return getStore().items.map(({answers,questions,contact,location,...publicItem})=>publicItem);},
-  async getMapItems(userId:string|null){const s=getStore();return s.items.filter(i=>Boolean(userId)&&(i.reporterId===userId||s.claims[claimKey(userId!,i.id)]?.passed)).map(({answers,questions,contact,...visibleItem})=>visibleItem);},
-  async getItem(id:string){const {answers,questions,contact,location,...publicItem}=getStore().items.find(i=>i.id===id)||{};return publicItem;},
-  async getQuestions(id:string){const s=getStore();const userId=s.userId;if(!userId||!s.claims[claimKey(userId,id)])return [];return s.items.find(i=>i.id===id)?.questions||[];},
-  async getUsers(){return getStore().users;},
-  async updateCurrentUser(patch:any){const s=getStore();const current=s.users.find(u=>u.id===s.userId);if(!current)return null;Object.assign(current,patch);save(s);return current;},
-  // Step 1 of login: email a 6-digit code (in development it is printed in the backend terminal).
-  async requestCode(email:string){await auth.requestCode(email);},
-  // Step 2: check the code. First-time users get { needsProfile: true } and must resend with name and role.
-  async verifyCode(email:string,code:string,name?:string,role?:'student'|'faculty'){const res=await auth.verifyCode(email,code,name,role);if(res.needsProfile||!res.user)return {needsProfile:true as const};const user=toUiUser(res.user);syncMockSession(user);return {needsProfile:false as const,user};},
-  // Kept so old call sites fail loudly instead of silently: use requestCode and verifyCode.
-  async login(_email:string):Promise<never>{throw Error('login() was replaced by requestCode(email) and verifyCode(email, code).');},
-  async getCurrentUser(){try{const {user}=await auth.me();const ui=toUiUser(user);syncMockSession(ui);return ui;}catch(e){if(!(e instanceof ApiError&&e.status===401))console.warn('getCurrentUser failed',e);syncMockSession(null);return null;}},
-  async logout(){try{await auth.logout();}catch(e){console.warn('logout failed',e);}syncMockSession(null);},
-  async createItem(data:any){const s=getStore();const item={...data,id:`it-${Date.now()}`,status:data.type,reporterId:s.userId||'u1',date:data.date||new Date().toISOString().slice(0,10),time:data.time||new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),returned:false};s.items=[item,...s.items];save(s);return item;},
-  async updateItem(id:string,patch:any){const s=getStore();s.items=s.items.map(i=>i.id===id?{...i,...patch}:i);save(s);return s.items.find(i=>i.id===id);},
-  async startClaim(id:string){const s=getStore(),userId=s.userId,item=s.items.find(i=>i.id===id);if(!userId)throw Error('Sign in before starting a claim.');if(!item)throw Error('Item not found.');const key=claimKey(userId,id);const existing=s.claims[key];if(existing)return existing;if(['Verified','Returned','Archived'].includes(item.status))throw Error('This report is no longer accepting claims.');s.claims[key]={attempts:0,locked:false,passed:false};if(item.status==='Found')item.status='Claim pending';save(s);return s.claims[key];},
-  async attemptClaim(id:string, answers:string[]){const s=getStore(),userId=s.userId,item=s.items.find(i=>i.id===id);if(!userId)throw Error('Sign in before verifying a claim.');if(!item)throw Error('Item not found.');const key=claimKey(userId,id);const claim=s.claims[key]||{attempts:0,locked:false,passed:false};if(claim.locked)return {passed:false,locked:true,attempts:claim.attempts};if(answers.length!==3)throw Error('Answer all three questions before submitting.');claim.attempts++;const normalize=(v:string)=>v.toLowerCase().trim().replace(/[^\p{L}\p{N} ]/gu,'').replace(/\s+/g,' ');const match=(a:string,b:string)=>{const x=normalize(a),y=normalize(b);if(!x||!y)return false;if(x===y||x.includes(y)||y.includes(x))return true;if(Math.abs(x.length-y.length)>1)return false;let d=0,i=0,j=0;while(i<x.length&&j<y.length){if(x[i]===y[j]){i++;j++;}else{d++;if(d>1)return false;if(x.length>=y.length)i++;if(y.length>=x.length)j++;}}return d+(x.length-i)+(y.length-j)<=1;};const score=(item.answers||[]).filter((a:string,index:number)=>match(a,answers[index]||'')).length;claim.passed=score>=2;claim.locked=!claim.passed&&claim.attempts>=3;s.claims[key]=claim;if(claim.passed){s.items=s.items.map(i=>i.id===id?{...i,status:'Verified'}:i);s.alerts.unshift({id:`n-${Date.now()}`,message:`A claim passed verification for ${item.title}.`,time:'Just now',read:false});}else if(claim.locked)s.alerts.unshift({id:`n-${Date.now()}`,message:`A claim was locked after three attempts on ${item.title}.`,time:'Just now',read:false});save(s);const outcome={passed:claim.passed,locked:claim.locked,attempts:claim.attempts};return claim.passed?{...outcome,contact:item.contact,location:item.location}:outcome;},
-  async getClaimState(id:string){const s=getStore(),userId=s.userId;if(!userId)return {attempts:0,locked:false,passed:false};const claim=s.claims[claimKey(userId,id)]||{attempts:0,locked:false,passed:false};if(claim.passed){const item=s.items.find(i=>i.id===id);return {...claim,contact:item?.contact,location:item?.location};}return claim;},
-  async reportFound(id:string){const s=getStore(),userId=s.userId,item=s.items.find(i=>i.id===id);if(!userId||!item||item.type!=='Lost'||item.reporterId===userId)throw Error('Sign in as someone other than the reporter to send this notice.');const responders=s.foundBy[id]||[];if(!responders.includes(userId))responders.push(userId);s.foundBy[id]=responders;if(item.status==='Lost')item.status='Claim pending';s.alerts.unshift({id:`n-${Date.now()}`,message:`${s.users.find(u=>u.id===userId)?.name||'Someone'} found your lost report: ${item.title}.`,time:'Just now',read:false});save(s);},
-  async confirmReturn(id:string){const s=getStore(),userId=s.userId,item=s.items.find(i=>i.id===id);if(!userId||!item)throw Error('Sign in before confirming a return.');const verifiedClaim=Boolean(s.claims[claimKey(userId,id)]?.passed);const lostReportOwner=item.type==='Lost'&&item.reporterId===userId;if(!verifiedClaim&&!lostReportOwner)throw Error('Only the report owner or a verified claimer can confirm this return.');if(s.returns.includes(id))return;s.returns.push(id);s.items=s.items.map(i=>i.id===id?{...i,status:'Returned',returned:true}:i);const finderId=item.type==='Found'?item.reporterId:s.foundBy[id]?.[0];const finder=s.users.find(u=>u.id===finderId);if(finder){finder.points+=1;finder.returns=(finder.returns||0)+1;}s.alerts.unshift({id:`n-${Date.now()}`,message:`The return for ${item.title} was confirmed.`,time:'Just now',read:false});save(s);},
-  async flag(id:string,reason:string){const s=getStore();s.flags.unshift({id:`f-${Date.now()}`,itemId:id,reason,time:'Just now'});save(s);},
-  async getFlags(){return getStore().flags;},
-  async getAlerts(){return getStore().alerts;},
-  async markAlertsRead(){const s=getStore();s.alerts=s.alerts.map(a=>({...a,read:true}));save(s);},
-  async getTheme(){return getStore().theme;},
-  async setTheme(theme:string){const s=getStore();s.theme=theme;save(s);},
-  async getClaimHistory(){const s=getStore();const prefix=s.userId?`${s.userId}:`:'';return Object.fromEntries(Object.entries(s.claims).filter(([key])=>prefix&&key.startsWith(prefix)).map(([key,value])=>[key.slice(prefix.length),value]));},
-  async createAlert(message:string){const s=getStore();s.alerts.unshift({id:`n-${Date.now()}`,message,time:'Just now',read:false});save(s);},
-  spots,
+// Keep question positions per item so attemptClaim sends exact { position, answer }
+const questionPositions = new Map<string, number[]>();
+
+export const api = {
+  // ---- Auth ------------------------------------------------------------
+  async requestCode(email: string) {
+    await auth.requestCode(email);
+  },
+  async verifyCode(email: string, code: string, name?: string, role?: 'student' | 'faculty') {
+    const res = await auth.verifyCode(email, code, name, role);
+    if (res.needsProfile || !res.user) return { needsProfile: true as const };
+    const user = toUiUser(res.user);
+    syncMockSession(user);
+    await ensureLocations();
+    return { needsProfile: false as const, user };
+  },
+  async login(_email: string): Promise<never> {
+    throw Error('login() was replaced by requestCode(email) and verifyCode(email, code).');
+  },
+  async getCurrentUser() {
+    try {
+      const { user } = await auth.me();
+      const ui = toUiUser(user);
+      syncMockSession(ui);
+      await ensureLocations();
+      return ui;
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 401)) console.warn('getCurrentUser failed', e);
+      syncMockSession(null);
+      return null;
+    }
+  },
+  async logout() {
+    try {
+      await auth.logout();
+    } catch (e) {
+      console.warn('logout failed', e);
+    }
+    syncMockSession(null);
+  },
+
+  // ---- Locations -------------------------------------------------------
+  async getLocations() {
+    return ensureLocations();
+  },
+  get spots() {
+    return cachedLocations.length
+      ? cachedLocations.map((l) => l.name)
+      : ['Security Office', 'Main Library Desk', 'Admin Block Office'];
+  },
+
+  // ---- Items (Browse, Detail, Create, Archive) -------------------------
+  async getItems() {
+    const s = getStore();
+    if (!s.userId) return [];
+    const res = await items.browse({ pageSize: 50 });
+    return res.items.map((it) => toUiItem(it, s.userId));
+  },
+  async getItem(id: string) {
+    const s = getStore();
+    const res = await items.get(id);
+    return toUiItem(res.item, s.userId);
+  },
+  async createItem(data: any) {
+    const s = getStore();
+    const locs = await ensureLocations();
+    const matchSpot = (name: string) =>
+      locs.find((l) => l.name.toLowerCase() === String(name || '').toLowerCase());
+
+    const pubLoc = matchSpot(data.place);
+    const heldLoc = matchSpot(data.location) || locs[0];
+    const combinedDesc = `${String(data.title || '').trim()}: ${String(data.description || '').trim()}`;
+    const eventIso = new Date(`${data.date}T${data.time || '12:00'}:00`).toISOString();
+    const type = String(data.type || 'Lost').toLowerCase() as 'lost' | 'found';
+
+    const payload: any = {
+      type,
+      category: UI_TO_BACKEND_CAT[data.category] || 'other',
+      publicDescription: combinedDesc.length >= 10 ? combinedDesc : `${combinedDesc} (campus report)`,
+      publicLocationId: pubLoc ? pubLoc.id : null,
+      publicPlaceText: pubLoc ? undefined : String(data.place || 'Campus'),
+      eventTime: eventIso,
+      ignoreWarnings: Boolean(data.ignoreWarnings),
+    };
+
+    if (type === 'found') {
+      payload.heldLocationId = heldLoc ? heldLoc.id : 1;
+      payload.questions = (data.questions || []).map((q: string, idx: number) => ({
+        question: q,
+        answer: (data.answers || [])[idx] || '',
+      }));
+    }
+
+    const res = await items.create(payload);
+    return toUiItem(res.item, s.userId);
+  },
+  async updateItem(id: string, patch: any) {
+    if (patch?.status === 'Archived') {
+      await items.archive(id);
+    }
+    return this.getItem(id);
+  },
+
+  // ---- Claims, Reveal & Handover (Member A's claims.js) ----------------
+  async startClaim(id: string) {
+    const res = await claims.get(id);
+    questionPositions.set(
+      id,
+      res.questions.map((q) => q.position)
+    );
+    return {
+      attempts: res.claim.attemptsUsed,
+      locked: res.claim.result === 'locked',
+      passed: res.claim.result === 'passed',
+    };
+  },
+  async getQuestions(id: string) {
+    const res = await claims.get(id);
+    questionPositions.set(
+      id,
+      res.questions.map((q) => q.position)
+    );
+    return res.questions.map((q) => q.question);
+  },
+  async getClaimState(id: string) {
+    const res = await claims.get(id);
+    const passed = res.claim.result === 'passed';
+    const locked = res.claim.result === 'locked';
+    if (passed) {
+      try {
+        const rev = await claims.reveal(id);
+        return {
+          attempts: res.claim.attemptsUsed,
+          passed: true,
+          locked: false,
+          contact: rev.finder?.contactInfo || `${rev.finder?.name || 'Finder'} (no contact added yet)`,
+          location: rev.heldLocation?.name || rev.heldLocation?.note || 'Campus security',
+        };
+      } catch {
+        return { attempts: res.claim.attemptsUsed, passed: true, locked: false };
+      }
+    }
+    return { attempts: res.claim.attemptsUsed, passed: false, locked };
+  },
+  async attemptClaim(id: string, answers: string[]) {
+    const positions = questionPositions.get(id) || answers.map((_, i) => i + 1);
+    const formatted = answers.map((ans, idx) => ({
+      position: positions[idx] ?? idx + 1,
+      answer: ans,
+    }));
+    const res = await claims.attempt(id, formatted);
+    if (res.result === 'passed') {
+      const rev = await claims.reveal(id);
+      return {
+        passed: true,
+        locked: false,
+        attempts: 3 - (res.attemptsLeft ?? 0),
+        contact: rev.finder?.contactInfo || `${rev.finder?.name || 'Finder'} (no contact added yet)`,
+        location: rev.heldLocation?.name || rev.heldLocation?.note || 'Campus security',
+      };
+    }
+    return {
+      passed: false,
+      locked: res.result === 'locked',
+      attempts: 3 - (res.attemptsLeft ?? 0),
+    };
+  },
+  async confirmReturn(id: string) {
+    await claims.confirmReturn(id);
+  },
+  async getClaimHistory() {
+    try {
+      const res = await me.claims();
+      return Object.fromEntries(
+        res.claims.map((c) => [c.itemId, { passed: c.result === 'passed', locked: c.result === 'locked' }])
+      );
+    } catch {
+      return {};
+    }
+  },
+
+  // ---- Profile Contact -------------------------------------------------
+  async updateCurrentUser(patch: any) {
+    if (patch?.contact !== undefined) {
+      const res = await me.updateContact(patch.contact);
+      const ui = toUiUser(res.user);
+      syncMockSession(ui);
+      return ui;
+    }
+    return null;
+  },
+
+  // ---- Still Mock (Waiting on Member B) --------------------------------
+  async getMapItems(userId: string | null) {
+    if (!userId) return [];
+    const all = await this.getItems();
+    return all.filter((i: any) => i.isMine || i.rawStatus === 'verified');
+  },
+  async getUsers() {
+    return getStore().users;
+  },
+  async reportFound(id: string) {
+    const s = getStore();
+    s.alerts.unshift({ id: `n-${Date.now()}`, message: `You notified the owner for item ${id}.`, time: 'Just now', read: false });
+    save(s);
+  },
+  async flag(id: string, reason: string) {
+    const s = getStore();
+    s.flags.unshift({ id: `f-${Date.now()}`, itemId: id, reason, time: 'Just now' });
+    save(s);
+  },
+  async getFlags() {
+    return getStore().flags;
+  },
+  async getAlerts() {
+    return getStore().alerts;
+  },
+  async markAlertsRead() {
+    const s = getStore();
+    s.alerts = s.alerts.map((a) => ({ ...a, read: true }));
+    save(s);
+  },
+  async getTheme() {
+    return getStore().theme;
+  },
+  async setTheme(theme: string) {
+    const s = getStore();
+    s.theme = theme;
+    save(s);
+  },
+  async createAlert(message: string) {
+    const s = getStore();
+    s.alerts.unshift({ id: `n-${Date.now()}`, message, time: 'Just now', read: false });
+    save(s);
+  },
 };
