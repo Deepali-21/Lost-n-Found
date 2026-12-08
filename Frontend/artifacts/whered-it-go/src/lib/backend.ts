@@ -153,6 +153,9 @@ export const items = {
   mine: () => request<{ items: Item[] }>('GET', '/items/mine'),
   get: (id: string) => request<{ item: Item }>('GET', `/items/${id}`),
   archive: (id: string) => request<{ status: ItemStatus }>('POST', `/items/${id}/archive`),
+    updateLocation: (id: string, data: { heldLocationId?: number | null; heldLatitude?: number; heldLongitude?: number; heldNote?: string }) =>
+    request<{ ok: boolean }>('PATCH', `/items/${id}/location`, data),
+
 };
 
 export const claims = {

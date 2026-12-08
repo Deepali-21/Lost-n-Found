@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Switch, useLocation, useRoute } from 'wouter';
 import { Search, Bell, UserRound, MapPinned, Plus, Moon, Sun, X, ShieldCheck, LockKeyhole, Flag, MapPin, Clock3, ChevronRight, KeyRound, LogOut, SlidersHorizontal, Pencil, Archive, CheckCircle2 } from 'lucide-react';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { api } from './services/api';
+
 
 type Item = any;
 const navItems=[['Browse','/'],['Campus map','/map'],['Leaderboard','/leaderboard'],['Alerts','/alerts']];
@@ -18,19 +21,93 @@ function TagCard({item}: {item:Item}) {
   return <Link href={`/item/${item.id}`} className={`tag-card ${type}`} data-testid={`card-item-${item.id}`}><i className="tag-string" aria-hidden="true"/><div className="tag-top"><span className="type-label">{item.type} item</span><span className={`stamp ${item.status==='Returned'?'returned':''}`}>{item.status}</span></div><h3>{item.title}</h3><p>{item.description}</p><div className="tag-meta"><span><MapPin size={13} style={{verticalAlign:'-2px'}}/> {item.place}</span><span>{item.date}</span></div>{trailFor(item.status)}</Link>;
 }
 function Toast({message,onDone}:{message:string;onDone:()=>void}) { useEffect(()=>{if(!message)return;const timer=setTimeout(onDone,3200);return()=>clearTimeout(timer)},[message,onDone]);return message?<div className="toast" role="status">{message}</div>:null; }
-function CampusMap({items=[],onSelect}:{items?:Item[];onSelect?:(place:string)=>void}) {
-  const buildings=[['Library desk',145,125],['Main block office',335,112],['Canteen',508,189],['Security office',190,285],['Sports complex',436,332],['Hostel gate',578,281],['Admin block',323,236],['Parking',91,347]];
-  return <svg viewBox="0 0 680 420" className="map-svg" role="img" aria-label="Illustrated campus map with named campus places">
-    <rect width="680" height="420" rx="18" fill="#dcebea"/><path d="M-10 170 C120 110 200 230 310 160 S500 120 700 195M50 0 C120 100 72 240 165 430M380 -10 C310 110 480 210 400 440M610 -10 C520 100 655 240 560 440" fill="none" stroke="#fff" strokeWidth="24"/>
-    <path d="M0 61h680M0 392h680" stroke="#c4d5d2" strokeWidth="2" strokeDasharray="6 7"/>
-    {buildings.map(([name,x,y],i)=><g key={name} className="map-place" onClick={()=>onSelect?.(String(name))} onKeyDown={event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();onSelect?.(String(name))}}} tabIndex={0} role="button" aria-label={`Select ${name}`}>
-      <rect x={Number(x)-38} y={Number(y)-20} width="78" height="46" rx="7" fill={i===3?'#ffc933':'#f5f8f8'} stroke="#7f9a9a" strokeWidth="2"/>
-      <path d={`M${Number(x)-38} ${Number(y)-20}l38 -17 40 17`} fill="#bbcfc9" stroke="#7f9a9a" strokeWidth="2"/>
-      <text x={x} y={Number(y)+45} textAnchor="middle" fontFamily="DM Sans" fontSize="11" fontWeight="700" fill="#14213d">{name}</text>
-      {items.filter((it:Item)=>it.location===name).slice(0,2).map((it:Item,j:number)=><g key={it.id} transform={`translate(${Number(x)+28+j*12} ${Number(y)-30})`}><g className="map-pin"><path d="M0 0 C-13 -17 -12 -28 0 -31 C12 -28 13 -17 0 0Z" fill={it.type==='Lost'?'#c93c54':'#0e8a8c'}/><circle cy="-22" r="4" fill="white"/></g></g>)}
-    </g>)}
-  </svg>;
+function CampusMap({ items = [], onSelect }: { items?: Item[]; onSelect?: (place: string) => void }) {
+  const mapRef = useRef<HTMLDivElement | null>(null);
+  const instanceRef = useRef<L.Map | null>(null);
+  const markersRef = useRef<L.LayerGroup | null>(null);
+  const fittedRef = useRef(false);
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+  const [spots, setSpots] = useState<{ id: number; name: string; latitude: number; longitude: number; isSafeDefault: boolean }[]>([]);
+
+  useEffect(() => {
+    api.getLocations().then((locs) => {
+      if (locs.length) setSpots(locs);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!mapRef.current || instanceRef.current) return;
+    const map = L.map(mapRef.current).setView([12.9410, 77.5655], 17);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 19,
+    }).addTo(map);
+    markersRef.current = L.layerGroup().addTo(map);
+    instanceRef.current = map;
+
+    return () => {
+      map.stop();
+      map.remove();
+      instanceRef.current = null;
+      markersRef.current = null;
+      fittedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const map = instanceRef.current;
+    const layer = markersRef.current;
+    if (!map || !layer || !spots.length) return;
+
+    layer.clearLayers();
+    const bounds: [number, number][] = [];
+
+    spots.forEach((spot) => {
+      const matchingItems = items.filter((it: Item) => it.location?.toLowerCase() === spot.name.toLowerCase());
+      const bg = matchingItems.length ? '#c93c54' : spot.isSafeDefault ? '#ffc933' : '#0e8a8c';
+      const textColor = matchingItems.length || !spot.isSafeDefault ? '#ffffff' : '#14213d';
+
+            const icon = L.divIcon({
+        className: 'campus-pin-wrapper',
+        html: `<div style="display:inline-block;background:${bg};color:${textColor};border:2px solid #14213d;border-radius:999px;padding:4px 10px;font-size:11px;font-weight:700;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.28);transform:translate(-50%,-50%);">${spot.name}${matchingItems.length ? ` (${matchingItems.length})` : ''}</div>`,
+        iconSize: [0, 0],
+        iconAnchor: [0, 0],
+      });
+
+
+      const marker = L.marker([spot.latitude, spot.longitude], { icon }).addTo(layer);
+      const popup = matchingItems.length
+        ? `<strong>${spot.name}</strong><br/>${matchingItems.map((m) => `• ${m.title}`).join('<br/>')}`
+        : `<strong>${spot.name}</strong>${spot.isSafeDefault ? '<br/>Safe Handoff Spot' : ''}`;
+      marker.bindPopup(popup);
+      marker.on('click', () => onSelectRef.current?.(spot.name));
+
+      bounds.push([spot.latitude, spot.longitude]);
+    });
+
+    if (!fittedRef.current) {
+      fittedRef.current = true;
+      if (bounds.length === 1) {
+        map.setView(bounds[0], 17, { animate: false });
+      } else if (bounds.length > 1) {
+        map.fitBounds(bounds, { padding: [80, 80], maxZoom: 18, animate: false });
+      }
+    }
+  }, [spots, items]);
+
+  return (
+    <div
+      ref={mapRef}
+      className="map-svg"
+      style={{ height: 420, width: '100%', borderRadius: 18, zIndex: 1 }}
+      aria-label="Interactive campus map with named campus places"
+    />
+  );
 }
+
+
+
 function NotFoundPage(){return <div className="empty"><h2>That tag is out of circulation</h2><p>This page may have moved or the report may have been removed.</p><Link className="btn yellow" href="/">Back to browse</Link></div>}
 
 function App() {

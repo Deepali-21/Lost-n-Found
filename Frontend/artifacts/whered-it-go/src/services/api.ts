@@ -236,12 +236,21 @@ export const api = {
     const res = await items.create(payload);
     return toUiItem(res.item, s.userId);
   },
-  async updateItem(id: string, patch: any) {
+    async updateItem(id: string, patch: any) {
     if (patch?.status === 'Archived') {
       await items.archive(id);
     }
+    if (patch?.location) {
+      const locs = await ensureLocations();
+      const spot = locs.find((l) => l.name.toLowerCase() === String(patch.location).toLowerCase());
+      if (!spot) {
+        throw new Error(`Pick one of the campus spots: ${locs.map((l) => l.name).join(', ')}`);
+      }
+      await items.updateLocation(id, { heldLocationId: spot.id });
+    }
     return this.getItem(id);
   },
+
 
   // ---- Claims, Reveal & Handover (Member A's claims.js) ----------------
   async startClaim(id: string) {

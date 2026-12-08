@@ -1,5 +1,7 @@
 require('dotenv').config();
 const express = require('express');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
 const cookieParser = require('cookie-parser');
 const { router: authRouter, requireAuth, toClient } = require('./auth');
 const { itemsRouter, locationsRouter } = require('./items');
@@ -19,18 +21,45 @@ if (process.env.JWT_SECRET.length < 32 || process.env.ANSWER_PEPPER.length < 32)
 
 const app = express();
 
+// Trust first proxy when hosted (Render/Railway/Nginx) so rate-limit & secure cookies work
+app.set('trust proxy', 1);
+
+// Security headers
+app.use(helmet());
+
 if (process.env.FRONTEND_ORIGIN) {
   const cors = require('cors');
   app.use(cors({ origin: process.env.FRONTEND_ORIGIN, credentials: true }));
 }
 
-app.use(express.json());
+app.use(express.json({ limit: '100kb' }));
 app.use(cookieParser());
 
 app.use((req, res, next) => {
   res.on('finish', () => console.log(req.method, req.originalUrl, res.statusCode));
   next();
 });
+
+// Rate limiters
+const generalLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many requests, please try again later.' },
+});
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many login attempts. Please wait 15 minutes and try again.' },
+});
+
+app.use('/api', generalLimiter);
+app.use('/api/auth/request-otp', authLimiter);
+app.use('/api/auth/verify-otp', authLimiter);
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
