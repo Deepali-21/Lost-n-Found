@@ -68,7 +68,7 @@ function App() {
   const SharedBrowse=()=> <div className="browsebar" role="search"><div className="search-wrap"><Search size={19}/><input aria-label="Search by item, place or colour" placeholder="Search by item, place or colour" value={search} onChange={e=>setSearch(e.target.value)} data-testid="input-search"/></div><button className="btn outline small mobile-filter" onClick={()=>setFiltersOpen(!filtersOpen)} aria-expanded={filtersOpen}><SlidersHorizontal size={15}/> Filters</button><div className={`filters ${filtersOpen?'open':''}`}><div className="segmented" aria-label="Filter by report type">{['All','Lost','Found'].map(t=><button key={t} className={typeFilter===t?'selected':''} onClick={()=>setTypeFilter(t)}>{t}</button>)}</div><select aria-label="Category" value={category} onChange={e=>setCategory(e.target.value)}>{categories.map(c=><option key={c}>{c}</option>)}</select><select aria-label="Status" value={status} onChange={e=>setStatus(e.target.value)}>{statusList.map(s=><option key={s}>{s}</option>)}</select><select aria-label="Campus location" value={place} onChange={e=>setPlace(e.target.value)}>{places.map(s=><option key={s}>{s}</option>)}</select><select aria-label="Date range" value={dateRange} onChange={e=>setDateRange(e.target.value)}>{['Any time','This week','This month'].map(s=><option key={s}>{s}</option>)}</select></div></div>;
   const chips=[search&&`Search: ${search}`,typeFilter!=='All'&&`Type: ${typeFilter}`,category!=='All categories'&&`Category: ${category}`,status!=='Any status'&&`Status: ${status}`,place!=='Any location'&&`Location: ${place}`,dateRange!=='Any time'&&`Date: ${dateRange}`].filter(Boolean) as string[];
   function Shell({children}:{children:any}) {
-    return <div className="app">{celebration&&<div className="confetti" aria-hidden="true">{Array.from({length:24},(_,i)=><i key={i} style={{left:`${(i*37)%100}%`,animationDelay:`${(i%8)*.06}s`,background:['var(--yellow)','var(--teal)','var(--coral)','var(--sky)'][i%4]}}/>)}</div>}<header className="nav"><div className="nav-inner"><Link href="/" className="brand"><span className="brand-mark"><MapPinned size={20}/></span>Where’d it go?</Link><nav className="desktop-links">{navItems.map(([label,href])=><Link href={href} key={href} className={path===href?'active':''}>{label}</Link>)}{user?.id==='u1'&&<Link href="/admin">Desk admin</Link>}</nav><div className="nav-actions"><button className="icon-btn" aria-label={theme==='dark'?'Switch to light theme':'Switch to dark theme'} onClick={doTheme}>{theme==='dark'?<Sun size={17}/>:<Moon size={17}/>}</button><Link href="/alerts" className="icon-btn" aria-label={`Notifications, ${unread} unread`}><Bell size={17}/>{unread>0&&<span style={{position:'absolute',top:5,right:5,width:8,height:8,background:'var(--coral)',borderRadius:'50%'}}/>}</Link>{user?<Link href="/profile" className="icon-btn" aria-label="Profile"><UserRound size={17}/></Link>:<Link href="/auth" className="btn small sign-link">Campus sign in</Link>}</div></div></header><main className="main">{showBrowse&&<><SharedBrowse/>{chips.length>0&&<div className="filter-chips">{chips.map(chip=><button key={chip} className="chip" onClick={clearFilters}>{chip}<X size={12}/></button>)}<button className="chip" onClick={clearFilters}>Clear all</button></div>}</>}{children}</main><nav className="mobile-nav" aria-label="Mobile navigation">{[['Browse','/',Search],['Map','/map',MapPinned],['Report','/report',Plus],['Alerts','/alerts',Bell],['Profile','/profile',UserRound]].map(([label,href,Icon]:any)=><Link href={href} key={href} className={path===href?'active':''} onClick={href==='/report'?((e:any)=>{e.preventDefault();needAuth('/report')}):undefined}><Icon size={19}/>{label}</Link>)}</nav><footer className="footer-note">A prototype campus information desk · No photos, ever · Contact details unlock only after verification</footer><Toast message={toast} onDone={()=>setToast('')}/></div>;
+    return <div className="app">{celebration&&<div className="confetti" aria-hidden="true">{Array.from({length:24},(_,i)=><i key={i} style={{left:`${(i*37)%100}%`,animationDelay:`${(i%8)*.06}s`,background:['var(--yellow)','var(--teal)','var(--coral)','var(--sky)'][i%4]}}/>)}</div>}<header className="nav"><div className="nav-inner"><Link href="/" className="brand"><span className="brand-mark"><MapPinned size={20}/></span>Where’d it go?</Link><nav className="desktop-links">{navItems.map(([label,href])=><Link href={href} key={href} className={path===href?'active':''}>{label}</Link>)}{user?.isAdmin&&<Link href="/admin">Desk admin</Link>}</nav><div className="nav-actions"><button className="icon-btn" aria-label={theme==='dark'?'Switch to light theme':'Switch to dark theme'} onClick={doTheme}>{theme==='dark'?<Sun size={17}/>:<Moon size={17}/>}</button><Link href="/alerts" className="icon-btn" aria-label={`Notifications, ${unread} unread`}><Bell size={17}/>{unread>0&&<span style={{position:'absolute',top:5,right:5,width:8,height:8,background:'var(--coral)',borderRadius:'50%'}}/>}</Link>{user?<Link href="/profile" className="icon-btn" aria-label="Profile"><UserRound size={17}/></Link>:<Link href="/auth" className="btn small sign-link">Campus sign in</Link>}</div></div></header><main className="main">{showBrowse&&<><SharedBrowse/>{chips.length>0&&<div className="filter-chips">{chips.map(chip=><button key={chip} className="chip" onClick={clearFilters}>{chip}<X size={12}/></button>)}<button className="chip" onClick={clearFilters}>Clear all</button></div>}</>}{children}</main><nav className="mobile-nav" aria-label="Mobile navigation">{[['Browse','/',Search],['Map','/map',MapPinned],['Report','/report',Plus],['Alerts','/alerts',Bell],['Profile','/profile',UserRound]].map(([label,href,Icon]:any)=><Link href={href} key={href} className={path===href?'active':''} onClick={href==='/report'?((e:any)=>{e.preventDefault();needAuth('/report')}):undefined}><Icon size={19}/>{label}</Link>)}</nav><footer className="footer-note">A prototype campus information desk · No photos, ever · Contact details unlock only after verification</footer><Toast message={toast} onDone={()=>setToast('')}/></div>;
   }
   function HomePage(){
     const now=new Date();
@@ -79,12 +79,173 @@ function App() {
       {filtered.length?<div className="item-grid">{filtered.map(item=><TagCard key={item.id} item={item}/>)}</div>:<div className="empty"><h3>Nothing lost near this spot right now.</h3><p>Try a wider search, or tell the campus desk what you found.</p><button className="btn yellow" onClick={()=>needAuth('/report')}>Report an item</button></div>}
     </>;
   }
-  function AuthPage(){
-    const [email,setEmail]=useState(''),[otp,setOtp]=useState(''),[stage,setStage]=useState(0),[error,setError]=useState('');
-    const send=(e:any)=>{e.preventDefault();if(!/^[^@\s]+@college\.edu$/i.test(email)){setError('Use your campus email address ending in @college.edu.');return}setError('');setStage(1)};
-    const verify=async(e:any)=>{e.preventDefault();if(otp!=='123456'){setError('That code did not match. For this demo, use 123456.');return}await api.login(email);refresh();notify('You’re signed in to the campus demo.');setPath(sessionStorage.getItem('after-login')||'/profile');sessionStorage.removeItem('after-login')};
-    return <div className="auth-wrap"><section className="auth-card"><div className="brand" style={{marginBottom:22}}><span className="brand-mark"><MapPinned size={20}/></span>Where’d it go?</div><h1 className="page-title">{stage?'Check your campus inbox':'Sign in with your campus email'}</h1><p style={{color:'var(--muted)',lineHeight:1.6}}>{stage?`We sent a demo code to ${email}.`:'Browse freely. Sign in when you are ready to report or claim an item.'}</p>{stage?<form onSubmit={verify}><div className="field"><label htmlFor="otp">Six-digit demo code</label><input id="otp" value={otp} onChange={e=>setOtp(e.target.value)} inputMode="numeric" maxLength={6} placeholder="123456" autoFocus/></div><div className="notice">Prototype only: enter <strong>123456</strong>. This is not secure authentication.</div>{error&&<p role="alert" style={{color:'var(--coral)'}}>{error}</p>}<button className="btn yellow" style={{width:'100%',marginTop:16}}>Verify email</button><button type="button" className="btn outline" style={{width:'100%',marginTop:8}} onClick={()=>{setStage(0);setOtp('')}}>Change email</button></form>:<form onSubmit={send}><div className="field"><label htmlFor="email">Campus email</label><input id="email" type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@college.edu" required/></div>{error&&<p role="alert" style={{color:'var(--coral)'}}>{error}</p>}<button className="btn yellow" style={{width:'100%'}}>Send demo code</button></form>}<p className="help" style={{marginTop:18}}>Demo identity only. Do not use sensitive contact details.</p></section></div>;
+  function AuthPage() {
+    const [email, setEmail] = useState('');
+    const [otp, setOtp] = useState('');
+    const [name, setName] = useState('');
+    const [role, setRole] = useState<'student' | 'faculty'>('student');
+    const [stage, setStage] = useState<'email' | 'code' | 'profile'>('email');
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+
+    const finishLogin = () => {
+      refresh();
+      notify('You’re signed in.');
+      setPath(sessionStorage.getItem('after-login') || '/profile');
+      sessionStorage.removeItem('after-login');
+    };
+
+    const send = async (e: any) => {
+      e.preventDefault();
+      if (busy) return;
+      setError('');
+      setBusy(true);
+      try {
+        await api.requestCode(email.trim());
+        setStage('code');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not send login code.');
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    const verify = async (e: any) => {
+      e.preventDefault();
+      if (busy) return;
+      setError('');
+      setBusy(true);
+      try {
+        const res = await api.verifyCode(email.trim(), otp.trim());
+        if (res.needsProfile) {
+          setStage('profile');
+        } else {
+          finishLogin();
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Invalid or expired code.');
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    const completeProfile = async (e: any) => {
+      e.preventDefault();
+      if (busy || !name.trim()) return;
+      setError('');
+      setBusy(true);
+      try {
+        const res = await api.verifyCode(email.trim(), otp.trim(), name.trim(), role);
+        if (!res.needsProfile) finishLogin();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not complete profile.');
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    return (
+      <div className="auth-wrap">
+        <section className="auth-card">
+          <div className="brand" style={{ marginBottom: 22 }}>
+            <span className="brand-mark"><MapPinned size={20} /></span>
+            Where’d it go?
+          </div>
+
+          <h1 className="page-title">
+            {stage === 'email' && 'Sign in with your campus email'}
+            {stage === 'code' && 'Check your campus inbox'}
+            {stage === 'profile' && 'Finish your campus profile'}
+          </h1>
+
+          <p style={{ color: 'var(--muted)', lineHeight: 1.6 }}>
+            {stage === 'email' && 'Browse freely. Sign in when you are ready to report or claim an item.'}
+            {stage === 'code' && `We sent a 6-digit code to ${email}. (Check the backend terminal while developing.)`}
+            {stage === 'profile' && 'First-time sign-in: tell the campus desk your name and role.'}
+          </p>
+
+          {stage === 'email' && (
+            <form onSubmit={send}>
+              <div className="field">
+                <label htmlFor="email">Campus email</label>
+                <input
+                  id="email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@college.edu"
+                  required
+                />
+              </div>
+              {error && <p role="alert" style={{ color: 'var(--coral)' }}>{error}</p>}
+              <button className="btn yellow" style={{ width: '100%' }} disabled={busy}>
+                {busy ? 'Sending…' : 'Send login code'}
+              </button>
+            </form>
+          )}
+
+          {stage === 'code' && (
+            <form onSubmit={verify}>
+              <div className="field">
+                <label htmlFor="otp">Six-digit code</label>
+                <input
+                  id="otp"
+                  value={otp}
+                  onChange={(e) => setOtp(e.target.value)}
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="123456"
+                  autoFocus
+                  required
+                />
+              </div>
+              {error && <p role="alert" style={{ color: 'var(--coral)' }}>{error}</p>}
+              <button className="btn yellow" style={{ width: '100%', marginTop: 16 }} disabled={busy}>
+                {busy ? 'Verifying…' : 'Verify email'}
+              </button>
+              <button
+                type="button"
+                className="btn outline"
+                style={{ width: '100%', marginTop: 8 }}
+                onClick={() => { setStage('email'); setOtp(''); setError(''); }}
+              >
+                Change email
+              </button>
+            </form>
+          )}
+
+          {stage === 'profile' && (
+            <form onSubmit={completeProfile}>
+              <div className="field">
+                <label htmlFor="full-name">Full name</label>
+                <input
+                  id="full-name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Priya Sharma"
+                  autoFocus
+                  required
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="role">Campus role</label>
+                <select id="role" value={role} onChange={(e) => setRole(e.target.value as 'student' | 'faculty')}>
+                  <option value="student">Student</option>
+                  <option value="faculty">Faculty</option>
+                </select>
+              </div>
+              {error && <p role="alert" style={{ color: 'var(--coral)' }}>{error}</p>}
+              <button className="btn yellow" style={{ width: '100%', marginTop: 16 }} disabled={busy || !name.trim()}>
+                {busy ? 'Saving…' : 'Complete sign in'}
+              </button>
+            </form>
+          )}
+        </section>
+      </div>
+    );
   }
+
+
   function ItemPage({id}:{id:string}){
     const item=items.find(i=>i.id===id);
     const [flagging,setFlagging]=useState(false),[reason,setReason]=useState('');
@@ -186,7 +347,7 @@ function App() {
   function AdminPage(){const [flags,setFlags]=useState<any[]>([]);useEffect(()=>{api.getFlags().then(setFlags)},[revision]);return <><div className="page-head"><div><h1 className="page-title">Campus desk</h1><p>Prototype administration view for flagged reports and safety follow-up.</p></div><span className="stamp">Desk view</span></div><div className="stat-grid"><div className="stat"><strong>{flags.length}</strong><span>Open flags</span></div><div className="stat"><strong>{items.filter(i=>i.status==='Archived').length}</strong><span>Archived reports</span></div><div className="stat"><strong>0</strong><span>Lockouts today</span></div><div className="stat"><strong>{items.filter(i=>Date.now()-new Date(i.date).getTime()>60*86400000&&i.status!=='Returned').length}</strong><span>Expiring soon</span></div></div><div className="panel"><h2 style={{fontFamily:'var(--font-display)'}}>Flagged reports</h2>{flags.length?flags.map(f=><div className="notice-row" key={f.id}><Flag size={17}/><div><strong>{items.find(i=>i.id===f.itemId)?.title||f.itemId}</strong><p>{f.reason}</p><small>{f.time}</small><button className="btn outline small" style={{marginTop:8}} onClick={()=>{api.updateItem(f.itemId,{status:'Archived'}).then(()=>{refresh();notify('Flagged item archived.')})}}>Archive listing</button></div></div>):<div className="empty"><ShieldCheck size={28}/><p>No flagged reports. The desk is clear.</p></div>}</div><p className="help" style={{marginTop:14}}>This prototype does not provide a real admin permission boundary.</p></>}
   function Routed(){
     const [matched,params]=useRoute('/item/:id');const [claimMatched,claimParams]=useRoute('/claim/:id');
-    return <Shell><Switch><Route path="/" component={HomePage}/><Route path="/auth" component={AuthPage}/><Route path="/report">{()=>{if(!user){sessionStorage.setItem('after-login','/report');return <AuthPage/>}return <ReportPage/>}}</Route><Route path="/item/:id">{()=>matched?<ItemPage id={params?.id||''}/>:<NotFoundPage/>}</Route><Route path="/claim/:id">{()=>{if(!user){sessionStorage.setItem('after-login',path);return <AuthPage/>}return claimMatched?<ClaimPage id={claimParams?.id||''}/>:<NotFoundPage/>}}</Route><Route path="/profile" component={ProfilePage}/><Route path="/map" component={MapPage}/><Route path="/alerts" component={AlertsPage}/><Route path="/leaderboard" component={LeaderboardPage}/><Route path="/admin">{()=>user?.id==='u1'?<AdminPage/>:<section className="panel"><h1 className="page-title">Campus desk access</h1><p>This prototype view is reserved for the desk team.</p></section>}</Route><Route component={NotFoundPage}/></Switch></Shell>;
+    return <Shell><Switch><Route path="/" component={HomePage}/><Route path="/auth">{() => <AuthPage />}</Route><Route path="/report">{()=>{if(!user){sessionStorage.setItem('after-login','/report');return <AuthPage/>}return <ReportPage/>}}</Route><Route path="/item/:id">{()=>matched?<ItemPage id={params?.id||''}/>:<NotFoundPage/>}</Route><Route path="/claim/:id">{()=>{if(!user){sessionStorage.setItem('after-login',path);return <AuthPage/>}return claimMatched?<ClaimPage id={claimParams?.id||''}/>:<NotFoundPage/>}}</Route><Route path="/profile" component={ProfilePage}/><Route path="/map" component={MapPage}/><Route path="/alerts" component={AlertsPage}/><Route path="/leaderboard" component={LeaderboardPage}/><Route path="/admin">{()=>user?.isAdmin?<AdminPage/>:<section className="panel"><h1 className="page-title">Campus desk access</h1><p>This prototype view is reserved for the desk team.</p></section>}</Route><Route component={NotFoundPage}/></Switch></Shell>;
   }
   return <Routed/>;
 }

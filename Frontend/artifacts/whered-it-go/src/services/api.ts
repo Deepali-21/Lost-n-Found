@@ -1,4 +1,6 @@
 import { seedAlerts, seedItems, spots, users } from './mockData';
+import { auth, ApiError } from '../lib/backend';
+import type { User } from '../lib/backend';
 
 const KEY='where-dit-go-prototype-v1';
 type Store={items:any[]; users:any[]; userId:string|null; alerts:any[]; claims:Record<string,any>; returns:string[]; foundBy:Record<string,string[]>; flags:any[]; theme:string};
@@ -8,16 +10,54 @@ function getStore():Store {
   try { const saved=localStorage.getItem(KEY); return saved?{...initial,...JSON.parse(saved)}:initial; } catch { return initial; }
 }
 function save(s:Store){localStorage.setItem(KEY,JSON.stringify(s));}
+
+// ---- Real backend (login) ------------------------------------------------
+// Backend users look like { id, name, campus_email, role: 'student'|'faculty', ... }.
+// The screens expect the older mock shape, so convert it here.
+function toUiUser(u: User) {
+  const initials = u.name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  return {
+    id: u.id,
+    email: u.campus_email,
+    name: u.name,
+    role: u.role.charAt(0).toUpperCase() + u.role.slice(1), // 'Student' | 'Faculty'
+    department: 'Campus community',
+    avatar: initials || '?',
+    points: u.points,
+    returns: 0,
+    contact: u.contact_info ?? '',
+    isAdmin: u.is_admin,
+  };
+}
+
+// The claim, notification and map methods below are still mock and read the signed-in user
+// from the local store. Keep that store in step with the real session until they are connected.
+function syncMockSession(user: ReturnType<typeof toUiUser> | null) {
+  const s = getStore();
+  if (!user) {
+    s.userId = null;
+  } else {
+    if (!s.users.some((x) => x.id === user.id)) s.users.push({ ...(s.users[0] || {}), ...user });
+    s.userId = user.id;
+  }
+  save(s);
+}
+
 export const api={
   async getItems(){return getStore().items.map(({answers,questions,contact,location,...publicItem})=>publicItem);},
   async getMapItems(userId:string|null){const s=getStore();return s.items.filter(i=>Boolean(userId)&&(i.reporterId===userId||s.claims[claimKey(userId!,i.id)]?.passed)).map(({answers,questions,contact,...visibleItem})=>visibleItem);},
   async getItem(id:string){const {answers,questions,contact,location,...publicItem}=getStore().items.find(i=>i.id===id)||{};return publicItem;},
   async getQuestions(id:string){const s=getStore();const userId=s.userId;if(!userId||!s.claims[claimKey(userId,id)])return [];return s.items.find(i=>i.id===id)?.questions||[];},
   async getUsers(){return getStore().users;},
-  async getCurrentUser(){const s=getStore(); return s.users.find(u=>u.id===s.userId)||null;},
   async updateCurrentUser(patch:any){const s=getStore();const current=s.users.find(u=>u.id===s.userId);if(!current)return null;Object.assign(current,patch);save(s);return current;},
-  async login(email:string){const s=getStore(); const existing=s.users.find(u=>u.email.toLowerCase()===email.toLowerCase()); const user=existing||{...s.users[0],id:'u-demo',email,name:email.split('@')[0].replace(/[._-]/g,' ').replace(/\b\w/g,c=>c.toUpperCase()),role:'Student',department:'Campus community',avatar:email.slice(0,2).toUpperCase()}; if(!existing)s.users.push(user);s.userId=user.id;save(s);return user;},
-  async logout(){const s=getStore();s.userId=null;save(s);},
+  // Step 1 of login: email a 6-digit code (in development it is printed in the backend terminal).
+  async requestCode(email:string){await auth.requestCode(email);},
+  // Step 2: check the code. First-time users get { needsProfile: true } and must resend with name and role.
+  async verifyCode(email:string,code:string,name?:string,role?:'student'|'faculty'){const res=await auth.verifyCode(email,code,name,role);if(res.needsProfile||!res.user)return {needsProfile:true as const};const user=toUiUser(res.user);syncMockSession(user);return {needsProfile:false as const,user};},
+  // Kept so old call sites fail loudly instead of silently: use requestCode and verifyCode.
+  async login(_email:string):Promise<never>{throw Error('login() was replaced by requestCode(email) and verifyCode(email, code).');},
+  async getCurrentUser(){try{const {user}=await auth.me();const ui=toUiUser(user);syncMockSession(ui);return ui;}catch(e){if(!(e instanceof ApiError&&e.status===401))console.warn('getCurrentUser failed',e);syncMockSession(null);return null;}},
+  async logout(){try{await auth.logout();}catch(e){console.warn('logout failed',e);}syncMockSession(null);},
   async createItem(data:any){const s=getStore();const item={...data,id:`it-${Date.now()}`,status:data.type,reporterId:s.userId||'u1',date:data.date||new Date().toISOString().slice(0,10),time:data.time||new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),returned:false};s.items=[item,...s.items];save(s);return item;},
   async updateItem(id:string,patch:any){const s=getStore();s.items=s.items.map(i=>i.id===id?{...i,...patch}:i);save(s);return s.items.find(i=>i.id===id);},
   async startClaim(id:string){const s=getStore(),userId=s.userId,item=s.items.find(i=>i.id===id);if(!userId)throw Error('Sign in before starting a claim.');if(!item)throw Error('Item not found.');const key=claimKey(userId,id);const existing=s.claims[key];if(existing)return existing;if(['Verified','Returned','Archived'].includes(item.status))throw Error('This report is no longer accepting claims.');s.claims[key]={attempts:0,locked:false,passed:false};if(item.status==='Found')item.status='Claim pending';save(s);return s.claims[key];},
