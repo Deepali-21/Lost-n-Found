@@ -1,0 +1,28 @@
+kind = "web"
+previewPath = "/"
+title = "Where'd it go?"
+description = "A campus lost-and-found platform for students and faculty to report items, verify ownership privately, coordinate safe returns, and recognize confirmed good deeds."
+version = "1.0.0"
+id = "artifacts/whered-it-go"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 23382
+
+[services.development]
+run = "pnpm --filter @workspace/whered-it-go run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/whered-it-go", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/whered-it-go/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "23382"
+BASE_PATH = "/"

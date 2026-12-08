@@ -1,0 +1,152 @@
+Build a full-stack web app called "Where'd it go?", an in-campus lost-and-found platform for students and faculty. Build the frontend first with polished, realistic mock data. Structure the code so a real backend (Node/Express + PostgreSQL) can be plugged in later. Use React + Vite + Tailwind (or plain CSS variables) and React Router.
+
+=====================================
+1. PRODUCT SUMMARY
+=====================================
+People report lost items or found items. Public listings are deliberately vague and never include photos, so nobody can copy details to falsely claim an item. A claimer proves ownership by answering private questions written by the finder. Only after passing do they see the finder's contact details and the item's live location on the campus map. Finders earn leaderboard points only when the owner confirms the item was returned.
+
+=====================================
+2. DESIGN DIRECTION (important: do NOT make this look generic)
+=====================================
+Concept: "campus luggage tag meets transit signage." The app should feel like a well-run campus information desk, friendly, a little playful, and very legible.
+
+Palette (define as CSS variables, with light and dark themes):
+- Ink navy #14213D (headers, primary buttons, dark mode base)
+- Signal yellow #FFC933 (primary accent, key actions, highlights)
+- Cool paper #EEF2F7 (page background)
+- Teal #0E8A8C (Found)
+- Coral red #C93C54 (Lost)
+- Sky blue #3A5BD9 (links, focus rings)
+Do not use cream/terracotta, neon-on-black, or purple gradients. No gradient washes as decoration.
+
+Typography: Bricolage Grotesque (700/800) for headings and the logo; DM Sans for body and UI. Use a clear type scale. Body line length under 75 characters. Sentence case everywhere. No all-caps eyebrow labels, no "A · B · C" meta strings, and no arrows appended to button text.
+
+Signature elements (these make it unique, so build them well):
+1. TAG CARDS: every item is a luggage-tag-shaped card (rounded corners, a punched hole and string at the top-left corner, a colored side stripe: coral for Lost, teal for Found). A rubber-stamp status mark (Lost, Found, Claim pending, Returned) sits slightly rotated in the corner. Returned items get a green "Returned" stamp.
+2. THE UNLOCK MOMENT (the one big animation): when a claimer passes verification, a padlock icon animates open, the tag flips over, and the contact details slide out. The campus map then zooms into a bouncing pin at the item's location. Keep all other motion subtle (hover lift, button press). Respect prefers-reduced-motion.
+3. TRAIL TIMELINE: each item shows its lifecycle as a horizontal trail with a dot for each stage: Reported, Claim pending, Verified, Returned. The current stage is filled in yellow.
+4. CONFETTI on return confirmation (small, brief, once).
+
+Layout: clean and spacious with a sticky top bar, generous whitespace, and a 12-column grid. Left-aligned text. Cards in a responsive masonry/grid. Fully responsive: bottom tab bar on mobile, top nav on desktop. Visible keyboard focus, WCAG AA contrast, ARIA labels on all icon buttons.
+
+Copywriting: plain, warm, specific. Button labels say exactly what happens ("Claim this item", "Confirm I got it back"). Errors say what went wrong and how to fix it, without apologizing. Empty states invite action (e.g. "Nothing lost near the library right now. Spot something? Report it.").
+
+=====================================
+3. GLOBAL BROWSING BAR (separate, always visible)
+=====================================
+A distinct search-and-filter strip sits directly below the main nav on every page except Profile and Auth. It is visually separate from the nav (different background, pill-shaped, slightly elevated).
+- Large keyword search field with placeholder "Search by item, place or colour".
+- Segmented toggle: All / Lost / Found.
+- Dropdown filters: Category, Status, Campus location, Date range.
+- Active filters appear as removable chips beneath the bar, plus a "Clear all" action.
+- Results update live. The URL query string stays in sync so filtered views are shareable.
+- On mobile the bar collapses into a search field with a "Filters" button that opens a bottom sheet.
+
+=====================================
+4. PAGES AND ROUTES
+=====================================
+/auth      Campus login. Email field (must match the campus domain, e.g. @college.edu), then a 6-digit OTP step. Friendly illustration built from CSS/SVG shapes (a tag, a key and a bottle), no stock images. Mock OTP is 123456 in the prototype.
+/          Home / Browse: a short hero ("Lost something? Found something? Start here.") with two big action buttons (I lost something / I found something) and a live "Recently reported" strip. Below it is the results grid of tag cards. Include a small live counter such as "12 items returned this month".
+/item/:id  Item detail: public description, place, time, trail timeline, and the right action:
+           - Lost item: button "I found this" (notifies the owner and opens a chat/contact request)
+           - Found item: button "Claim this item" (starts verification)
+           - Own report: edit, update location, mark as returned, close report
+           Unverified viewers see a locked panel: "Contact details and exact location unlock after verification."
+/report    Two-step report wizard with a Lost/Found switch (see section 5).
+/claim/:id Verification flow (see section 6).
+/map       Full campus map showing only items the user is allowed to see (their own and ones they verified), plus named drop-off spots.
+/alerts    Notification center with unread dots and grouped by day.
+/leaderboard Weekly / monthly / all-time tabs. Top 3 shown on a podium. Below, a ranked list with avatar initials, rank title, and returns count. Only owner-confirmed returns count, and a note on the page says so.
+/profile   The user's profile page (see section 7).
+/admin     Basic admin view: flagged reports, abuse flags, lockouts, expiring reports (can be a stub).
+
+=====================================
+5. REPORT FLOW
+=====================================
+Step 1, public details (both types): category, a general description (helper text: "Keep it broad. Add no photos and no unique marks, so only the real owner can prove it's theirs."), place, date and time. No photo upload anywhere in the app.
+Step 2 (Found only): 
+- Where the item is now: choose a named campus spot or drop a pin on the map. Make "Security office" the highlighted safe default ("Prefer not to meet strangers? Leave it at security.").
+- Three verification questions with answers, entered one at a time as cards. A live checker warns when a question repeats words from the public description ("This question can be answered from the public text. Ask about something hidden, like a sticker, dent or what's inside.").
+- Show example good questions.
+Review screen shows exactly what will be public and what stays private, in two side-by-side panels (a "Public" tag and a "Private" locked tag). Submit shows a success state with a tag animating into the feed.
+
+=====================================
+6. CLAIM AND VERIFICATION FLOW
+=====================================
+- Show the finder's questions one per screen, with a progress indicator and the attempts left (max 3 attempts per user per item).
+- Matching: normalize answers (lowercase, trim, strip punctuation) and allow fuzzy matches (edit distance <= 1, or one answer containing the other). Pass threshold: 2 of 3 correct.
+- On pass: run the unlock animation, then show finder name and contact, item location on the campus map, and an "I got my item back" confirm button.
+- On fail: reveal nothing, show remaining attempts. After the final failure show a "Locked out for this item" state and notify the finder.
+- Never expose answers to the client in the real build (hash server-side). In the mock, keep them in a clearly marked mock data file.
+
+=====================================
+7. PROFILE PAGE (/profile)
+=====================================
+Header card: initials avatar with a colored ring, name, role badge (Student / Faculty), department, member since, and a progress bar to the next rank.
+Rank titles (engaging, campus-flavored): Passerby (0), Good Samaritan (1), Campus Guardian (5), Lost-and-Found Legend (15).
+Stats row: Items returned, Items recovered, Open reports, Current streak (days with a confirmed return).
+Achievement badges (earned vs locked, with tooltips): First return, Quick responder (replied within 1h), Perfect recall (passed verification first try), Night owl, Library hero, Ten returns.
+Tabs:
+ - My reports: list of own lost and found reports with trail timeline, edit, update location, and close actions.
+ - My claims: items they've claimed with status, plus reopen details for verified ones.
+ - History: returned items timeline, newest first.
+ - Settings: display name, contact info with a visibility toggle ("Share only after someone passes verification" is the default and cannot be turned off), notification preferences (in-app, email), theme (light/dark/system), sign out, delete account.
+
+=====================================
+8. NOTIFICATIONS (in-app + toast, email-ready)
+=====================================
+Someone clicked "I found this" on your lost report; a claim started on your found item; claim passed or failed or locked out; contact details released; handover confirmation requested or completed; report expiring soon (reminder at 60 days, auto-archive at 90).
+
+=====================================
+9. STATUS LIFECYCLE
+=====================================
+Lost / Found -> Claim pending -> Verified -> Returned. Also Expired/Archived (stays in browse history). Lockout is per user, per item. Status stamp is always visible on cards and detail pages.
+
+=====================================
+10. CAMPUS MAP
+=====================================
+Use Leaflet + OpenStreetMap with an optional custom campus image overlay. For the prototype, use a stylized SVG campus map with 6-8 named spots (Library desk, Main block office, Canteen, Security office, Sports complex, Hostel gate, Admin block, Parking). Pins are teardrop-shaped and bounce once on reveal. Finders can update the location at any time, and the map only shows an item's pin to verified claimers and the reporter.
+
+=====================================
+11. DATA MODEL (for the backend)
+=====================================
+users(id, name, campus_email, role, department, contact_info, points, created_at)
+items(id, type, category, public_description, place, occurred_at, status, reporter_id, location_id, lat, lng, expires_at)
+verification_questions(id, item_id, question, answer_hash)
+claims(id, item_id, claimer_id, attempts, result, locked, created_at)
+notifications(id, user_id, item_id, message, read, created_at)
+returns(id, item_id, finder_id, owner_id, confirmed_at)
+locations(id, name, lat, lng)
+badges(id, user_id, badge_key, earned_at)
+flags(id, item_id, reporter_id, reason, created_at)
+Leaderboard points come only from rows in returns.
+
+=====================================
+12. SECURITY AND RULES TO ENFORCE
+=====================================
+- Campus email login required (OTP or SSO). Every action is tied to an identity.
+- No photos, ever. Public text is limited to general descriptors.
+- Contact info, exact location and verification content are hidden from unverified users, including in API responses.
+- Rate-limit claim attempts. Log all claims. Provide a Report/Flag option on every listing.
+- Points awarded only after owner confirms return.
+
+=====================================
+13. MOCK DATA
+=====================================
+Seed 15-20 realistic items (steel bottle, ID card with lanyard, earbuds, keys with a charm, backpack, calculator, hoodie, textbook) across categories and statuses, 8 users with varied points and badges, and a few notifications. Keep names and places campus-flavored and varied.
+
+=====================================
+14. COMPONENT STRUCTURE
+=====================================
+TopNav, BrowseBar, FilterChips, TagCard, StatusStamp, TrailTimeline, ItemDetail, ReportWizard, QuestionCard, ClaimFlow, UnlockAnimation, CampusMap, ProfileHeader, StatsRow, BadgeGrid, Podium, Leaderboard, NotificationList, EmptyState, Toast, ThemeToggle.
+Keep mock data and API calls in a /services layer (api.js) so swapping in real endpoints is a one-file change.
+
+=====================================
+15. ACCEPTANCE CHECKLIST
+=====================================
+- Distinct tag-card look with stamps; not a generic grid of rounded white cards.
+- Separate, always-visible browsing bar with live filters and URL sync.
+- Full profile page with rank, stats, badges, and tabs.
+- Unlock animation plays only on successful verification.
+- All flows work end-to-end on mock data: report, browse, claim (pass/fail/lockout), confirm return, leaderboard update.
+- Responsive, accessible, supports light and dark themes, and respects reduced motion.
