@@ -69,6 +69,22 @@ async function sendOtpEmail(email, code) {
       `If you did not request this, you can ignore this email.`,
   });
 }
+// Send email notifications to users
+async function sendNotificationEmail(email, subject, message) {
+  if (!email) return;
+
+  if (!transporter) {
+    console.log(`[DEV] Notification email for ${email}: ${message}`);
+    return;
+  }
+
+  await transporter.sendMail({
+    from: process.env.MAIL_FROM || process.env.SMTP_USER,
+    to: email,
+    subject,
+    text: message,
+  });
+}
 
 async function audit(actorId, action, entityType, entityId, metadata, ip) {
   try {
@@ -277,4 +293,11 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-module.exports = { router, requireAuth, requireAdmin, toClient, audit };
+module.exports = {
+  router,
+  requireAuth,
+  requireAdmin,
+  toClient,
+  audit,
+  sendNotificationEmail,
+};
