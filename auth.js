@@ -262,7 +262,12 @@ router.post('/verify-otp', async (req, res) => {
 
 // ---- POST /api/auth/logout -------------------------------------------
 router.post('/logout', (req, res) => {
-  res.clearCookie(COOKIE_NAME);
+  const crossSite = process.env.CROSS_SITE_COOKIES === 'true';
+  res.clearCookie(COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: crossSite ? 'none' : 'lax',
+    secure: crossSite || process.env.NODE_ENV === 'production',
+  });
   res.json({ message: 'Signed out.' });
 });
 

@@ -546,4 +546,79 @@ itemsRouter.post('/:id/archive', async (req, res) => {
   }
 });
 
+// ---- PATCH /api/items/:id/location : finder updates held location ------
+itemsRouter.patch('/:id/location', async (req, res) => {
+  if (!UUID_RE.test(req.params.id)) return res.status(404).json({ error: 'Item not found.' });
+
+  const b = req.body || {};
+  const heldLocationId = parseOptionalInt(b.heldLocationId);
+  if (Number.isNaN(heldLocationId)) {
+    return res.status(400).json({ error: 'heldLocationId must be a number.' });
+  }
+
+  let heldLat = null;
+  let heldLng = null;
+  if (b.heldLatitude !== undefined && b.heldLatitude !== null) heldLat = Number(b.heldLatitude);
+  if (b.heldLongitude !== undefined && b.heldLongitude !== null) heldLng = Number(b.heldLongitude);
+
+  const pinOk =
+    Number.isFinite(heldLat) && Number.isFinite(heldLng) &&
+    Math.abs(heldLat) <= 90 && Math.abs(heldLng) <= 180;
+
+  if (!heldLocationId && !pinOk) {
+    return res.status(400).json({ error: 'Pick a named campus spot or provide valid coordinates.' });
+  }
+  const heldNote = cleanText(b.heldNote, 1, 300);
+
+  try {
+    const { rows } = await pool.query(
+      `SELECT type, status, reporter_id FROM items WHERE id = $1`,
+      [req.params.id]
+    );
+    const item = rows[0];
+    if (!item) return res.status(404).json({ error: 'Item not found.' });
+    if (item.type !== 'found') {
+      return res.status(400).json({ error: 'Only found items have a held location.' });
+    }
+    if (item.reporter_id !== req.user.id) {
+      return res.status(403).json({ error: 'Only the finder can update the held location.' });
+    }
+    if (['returned', 'archived'].includes(item.status)) {
+      return res.status(409).json({ error: 'Cannot update location on a closed or returned item.' });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `UPDATE item_private_details
+         SET held_location_id = $1, held_latitude = $2, held_longitude = $3, held_note = $4
+         WHERE item_id = $5`,
+        [heldLocationId, heldLat, heldLng, heldNote, req.params.id]
+      );
+      await client.query(
+        `INSERT INTO item_location_updates
+           (item_id, updated_by, held_location_id, held_latitude, held_longitude, held_note)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [req.params.id, req.user.id, heldLocationId, heldLat, heldLng, heldNote]
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+
+    await audit(req.user.id, 'location_updated', 'item', req.params.id, { heldLocationId }, req.ip);
+    res.json({ ok: true });
+  } catch (err) {
+    if (err.code === '23503') {
+      return res.status(400).json({ error: 'That campus location does not exist.' });
+    }
+    console.error('update location error:', err);
+    res.status(500).json({ error: 'Something went wrong.' });
+  }
+});
+
 module.exports = { itemsRouter, locationsRouter };
