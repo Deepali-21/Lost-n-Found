@@ -7,3 +7,4 @@ dist/
 
 Frontend/Task-Manager/
 Frontend/package-lock.json
+node_modules/

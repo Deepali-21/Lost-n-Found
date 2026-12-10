@@ -6,6 +6,11 @@ const cookieParser = require('cookie-parser');
 const { router: authRouter, requireAuth, toClient } = require('./auth');
 const { itemsRouter, locationsRouter } = require('./items');
 const { claimsRouter, meRouter } = require('./claims');
+const { notificationsRouter } = require('./notifications');
+const { leaderboardRouter } = require('./leaderboard');
+const { flagsRouter } = require('./flags');
+require('./expiryJobs');
+
 
 const missing = ['DATABASE_URL', 'JWT_SECRET', 'ANSWER_PEPPER', 'ALLOWED_EMAIL_DOMAINS'].filter(
   (key) => !process.env[key]
@@ -67,6 +72,9 @@ app.use('/api/auth', authRouter);
 app.use('/api/locations', locationsRouter);
 app.use('/api/items', itemsRouter);
 app.use('/api/items', claimsRouter);
+app.use('/api/notifications', notificationsRouter);
+app.use('/api/leaderboard', leaderboardRouter);
+app.use('/api/flags', flagsRouter);
 
 app.get('/api/me', requireAuth, (req, res) => {
   res.json({ user: toClient(req.user) });

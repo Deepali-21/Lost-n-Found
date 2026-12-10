@@ -1,6 +1,7 @@
 const express = require('express');
 const pool = require('./db');
-const { requireAuth, audit } = require('./auth');
+const { requireAuth, audit, sendNotificationEmail } = require('./auth');
+const { notify } = require('./notifications');
 const { normalizeAnswer, hashAnswer, findOverlaps } = require('./answers');
 
 const itemsRouter = express.Router();
@@ -83,6 +84,133 @@ locationsRouter.get('/', requireAuth, async (req, res) => {
 });
 
 itemsRouter.use(requireAuth);
+
+// ---- POST /api/items/:id/found-response -------------------------------
+itemsRouter.post('/:id/found-response', async (req, res) => {
+  const itemId = req.params.id;
+  const finderId = req.user.id;
+  const message = cleanText(req.body?.message, 1, 500);
+
+  if (!UUID_RE.test(itemId)) {
+    return res.status(400).json({ error: 'Invalid item ID.' });
+  }
+
+  if (!message) {
+    return res.status(400).json({
+      error: 'Message must be between 1 and 500 characters.',
+    });
+  }
+
+  let client;
+
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+
+    const { rows } = await client.query(
+      `SELECT reporter_id, type, status
+       FROM items
+       WHERE id = $1`,
+      [itemId]
+    );
+
+    if (!rows.length) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Item not found.' });
+    }
+
+    const item = rows[0];
+
+    if (item.type !== 'lost') {
+      await client.query('ROLLBACK');
+      return res.status(400).json({
+        error: 'You can only respond to lost-item reports.',
+      });
+    }
+
+    if (item.status !== 'open') {
+      await client.query('ROLLBACK');
+      return res.status(409).json({
+        error: 'This report is no longer accepting responses.',
+      });
+    }
+
+    if (item.reporter_id === finderId) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({
+        error: 'You cannot respond to your own report.',
+      });
+    }
+
+    const { rows: responseRows } = await client.query(
+      `INSERT INTO finder_responses (item_id, finder_id, message)
+       VALUES ($1, $2, $3)
+       RETURNING id, item_id, finder_id, message, status, created_at`,
+      [itemId, finderId, message]
+    );
+
+      await notify(
+      item.reporter_id,
+      itemId,
+      'finder_response',
+      'Someone may have found your lost item. Check your notifications.',
+      client
+    );
+
+    await client.query('COMMIT');
+    // Send email notification to the item reporter
+try {
+  const recipient = await pool.query(
+    `SELECT campus_email FROM users WHERE id = $1`,
+    [item.reporter_id]
+  );
+
+  if (recipient.rows.length) {
+    await sendNotificationEmail(
+      recipient.rows[0].campus_email,
+      'Someone may have found your lost item!',
+      'Someone has responded to your lost-item report. Please log in and check your notifications.'
+    );
+  }
+} catch (emailErr) {
+  console.error('Notification email failed:', emailErr.message);
+}
+
+    await audit(
+      req.user.id,
+      'finder_response_created',
+      'item',
+      itemId,
+      {},
+      req.ip
+    );
+
+    return res.status(201).json({
+      message: 'Your response has been sent to the item reporter.',
+      response: responseRows[0],
+    });
+
+  } catch (err) {
+    if (client) {
+      await client.query('ROLLBACK').catch(() => {});
+    }
+
+    if (err.code === '23505') {
+      return res.status(409).json({
+        error: 'You have already responded to this report.',
+      });
+    }
+
+    console.error('finder response error:', err);
+
+    return res.status(500).json({
+      error: 'Something went wrong. Please try again.',
+    });
+
+  } finally {
+    if (client) client.release();
+  }
+});
 
 // ---- GET /api/items/categories ------------------------------------------
 itemsRouter.get('/categories', (req, res) => res.json({ categories: CATEGORIES }));
@@ -231,6 +359,7 @@ itemsRouter.post('/', async (req, res) => {
       }
 
       await client.query('COMMIT');
+       
     } catch (err) {
       await client.query('ROLLBACK');
       throw err;
