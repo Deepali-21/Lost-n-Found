@@ -1,10 +1,12 @@
 // Typed helper for the Where'd It Go? backend.
 // Requests go to /api/... on the same address as the page; the Vite proxy
 // forwards them to the backend, so the login cookie just works.
+const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 
 export type UserRole = 'student' | 'faculty';
 export type ItemType = 'lost' | 'found';
 export type ItemStatus = 'open' | 'claim_pending' | 'verified' | 'returned' | 'archived';
+
 
 export interface User {
   id: string;
@@ -97,8 +99,6 @@ export class ApiError extends Error {
   }
 }
 
-const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
-
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`${API_BASE}/api${path}`, {
     method,
@@ -155,9 +155,12 @@ export const items = {
   mine: () => request<{ items: Item[] }>('GET', '/items/mine'),
   get: (id: string) => request<{ item: Item }>('GET', `/items/${id}`),
   archive: (id: string) => request<{ status: ItemStatus }>('POST', `/items/${id}/archive`),
-    updateLocation: (id: string, data: { heldLocationId?: number | null; heldLatitude?: number; heldLongitude?: number; heldNote?: string }) =>
-    request<{ ok: boolean }>('PATCH', `/items/${id}/location`, data),
-
+  updateLocation: (
+    id: string,
+    data: { heldLocationId?: number | null; heldLatitude?: number; heldLongitude?: number; heldNote?: string }
+  ) => request<{ ok: boolean }>('PATCH', `/items/${id}/location`, data),
+  foundResponse: (id: string, message: string) =>
+    request<{ message: string }>('POST', `/items/${id}/found-response`, { message }),
 };
 
 export const claims = {
@@ -210,3 +213,43 @@ export const me = {
       }[];
     }>('GET', '/me/claims'),
 };
+
+export const notifications = {
+  list: () =>
+    request<{
+      notifications: { id: string; item_id: string | null; type: string; message: string; read: boolean; created_at: string }[];
+      unreadCount: number;
+    }>('GET', '/notifications'),
+  markRead: (id: string) => request<{ message: string }>('PATCH', `/notifications/${id}/read`),
+  markAllRead: () => request<{ message: string; updatedCount: number }>('PATCH', '/notifications/read-all'),
+};
+
+export const leaderboard = {
+  get: (period: 'week' | 'month' | 'all-time' = 'all-time') =>
+    request<{
+      period: string;
+      leaderboard: { user_id: string; name: string; returns_count: string | number; rank: string | number }[];
+    }>('GET', `/leaderboard?period=${period}`),
+};
+
+export const flags = {
+  create: (payload: { itemId?: string; reportedUserId?: string; reason: string; details?: string }) =>
+    request<{ message: string }>('POST', '/flags', payload),
+  list: (status = 'open') =>
+    request<{
+      status: string;
+      flags: {
+        id: string;
+        reason: string;
+        details: string | null;
+        status: string;
+        created_at: string;
+        reporter_name: string;
+        item_id: string | null;
+        item_description: string | null;
+      }[];
+    }>('GET', `/flags?status=${status}`),
+  review: (id: string, status: 'under_review' | 'actioned' | 'dismissed', resolutionNote?: string) =>
+    request<{ message: string }>('PATCH', `/flags/${id}`, { status, resolutionNote }),
+};
+

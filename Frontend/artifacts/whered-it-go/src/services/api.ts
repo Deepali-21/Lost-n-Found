@@ -1,5 +1,5 @@
 import { seedAlerts, users } from './mockData';
-import { auth, items, locations, claims, me, ApiError } from '../lib/backend';
+import { auth, items, locations, claims, me, notifications, leaderboard, flags, ApiError } from '../lib/backend';
 import type { User, Item as BackendItem, CampusLocation } from '../lib/backend';
 
 const KEY = 'where-dit-go-prototype-v1';
@@ -192,12 +192,16 @@ export const api = {
   },
 
   // ---- Items (Browse, Detail, Create, Archive) -------------------------
-  async getItems() {
-    const s = getStore();
-    if (!s.userId) return [];
-    const res = await items.browse({ pageSize: 50 });
-    return res.items.map((it) => toUiItem(it, s.userId));
+    async getItems() {
+    try {
+      const s = getStore();
+      const res = await items.browse({ pageSize: 50 });
+      return res.items.map((it) => toUiItem(it, s.userId));
+    } catch {
+      return [];
+    }
   },
+
   async getItem(id: string) {
     const s = getStore();
     const res = await items.get(id);
@@ -316,6 +320,7 @@ export const api = {
       attempts: 3 - (res.attemptsLeft ?? 0),
     };
   },
+  async requestReturn(id: string) { await claims.requestReturn(id); },
   async confirmReturn(id: string) {
     await claims.confirmReturn(id);
   },
@@ -341,35 +346,76 @@ export const api = {
     return null;
   },
 
-  // ---- Still Mock (Waiting on Member B) --------------------------------
+    // ---- Member B Routes (Notifications, Leaderboard, Flags, Found Response) ----
   async getMapItems(userId: string | null) {
     if (!userId) return [];
     const all = await this.getItems();
     return all.filter((i: any) => i.isMine || i.rawStatus === 'verified');
   },
-  async getUsers() {
-    return getStore().users;
+    async getUsers(period: 'week' | 'month' | 'all-time' = 'all-time') {
+    try {
+      const res = await leaderboard.get(period);
+      return res.leaderboard.map((row) => {
+        const initials = row.name
+          .split(/\s+/)
+          .filter(Boolean)
+          .slice(0, 2)
+          .map((w) => w[0])
+          .join('')
+          .toUpperCase();
+        const count = Number(row.returns_count) || 0;
+        return {
+          id: row.user_id,
+          name: row.name,
+          avatar: initials || '?',
+          points: count,
+          returns: count,
+        };
+      });
+    } catch {
+      return [];
+    }
   },
-  async reportFound(id: string) {
-    const s = getStore();
-    s.alerts.unshift({ id: `n-${Date.now()}`, message: `You notified the owner for item ${id}.`, time: 'Just now', read: false });
-    save(s);
+
+  async reportFound(id: string, message = 'I found an item matching your lost report. Please reach out!') {
+    await items.foundResponse(id, message);
   },
-  async flag(id: string, reason: string) {
-    const s = getStore();
-    s.flags.unshift({ id: `f-${Date.now()}`, itemId: id, reason, time: 'Just now' });
-    save(s);
+  async flag(id: string, reason: string, details?: string) {
+    await flags.create({ itemId: id, reason, details });
   },
   async getFlags() {
-    return getStore().flags;
+    try {
+      const res = await flags.list('open');
+      return res.flags.map((f) => ({
+        id: f.id,
+        itemId: f.item_id,
+        reason: f.reason,
+        details: f.details,
+        reporterName: f.reporter_name,
+        time: new Date(f.created_at).toLocaleString(),
+      }));
+    } catch {
+      return [];
+    }
   },
-  async getAlerts() {
-    return getStore().alerts;
+    async getAlerts() {
+    try {
+      const res = await notifications.list();
+      return res.notifications.map((n) => ({
+        id: n.id,
+        itemId: n.item_id,
+        type: n.type,
+        message: n.message,
+        read: n.read,
+        time: new Date(n.created_at).toLocaleString(),
+      }));
+    } catch {
+      return [];
+    }
   },
+
   async markAlertsRead() {
-    const s = getStore();
-    s.alerts = s.alerts.map((a) => ({ ...a, read: true }));
-    save(s);
+    await notifications.markAllRead();
   },
   async getTheme() {
     return getStore().theme;
@@ -385,3 +431,4 @@ export const api = {
     save(s);
   },
 };
+
